@@ -16,7 +16,6 @@ horizon_scan:                         # independent domain research
   enabled: true
   cadence_days: 30
   max_searches_per_skill: 5
-  scope: domain_description
 
 version_intelligence:
   enabled: true
@@ -31,12 +30,11 @@ knowledge_repository:
   min_corroborating_sources: 2
 
 feedback:
-  enabled: false
   manual_command: true
   automated_local_signals: false
   min_occurrences: 2
   window_days: 30
-  redact_before_log: true
+  redact_before_log: true             # strips credential-like strings and email addresses from notes
 
 llm:                                  # which service runs the models (also --provider / --model / --base-url)
   provider: anthropic                 # anthropic | claude-code | ollama | openai | nvidia | bedrock | azure |
@@ -85,10 +83,8 @@ autonomy:
 delivery:
   default_targets: ["claude_code_project"]
 
-security:
+security:                             # skillimp never runs a skill's own scripts
   exclude_paths: ["**/secrets/**"]
-  allow_script_execution: false
-  sandbox: {network: false, cpu_seconds: 10, memory_mb: 512}
 
 gateway:
   max_retries: 3
@@ -103,7 +99,6 @@ budgets:
   max_searches_per_run: 50
 
 triggers:
-  schedule: null
   watch_releases_for: []
   security_watch: true
   security_watch_check_hours: 6

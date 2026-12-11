@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+- A merged pull request could be recorded as applied when the merge was not in the local checkout.
+- A rare race between processes crashed a run while taking a lock.
+- `feedback.redact_before_log` did nothing: notes were logged as typed. Credential-like strings and email
+  addresses are now removed first. This is pattern matching, not a guarantee, and does not change old entries.
+- `status` and `apply` now report an edit whose check never finished (a killed process or power cut).
+- A lock left by a killed process no longer blocks the next run.
+- Rolling back a Claude API update forgot the skill's id, so the next delivery created a second skill.
+
+### Removed
+- Settings that no code read: `feedback.enabled`, `security.allow_script_execution`, `security.sandbox`,
+  `triggers.schedule`, `horizon_scan.scope`. Leaving them in your config is harmless. An approved policy has to
+  be approved once more.
+
 ### Fixed after merge (second review and a field test on public skills)
 - Policy mode could auto-apply an edit to a section the writer had not declared, without tests for it.
 - `rollback` could delete an earlier Claude API upload, missed copies delivered by hand and could not be retried.

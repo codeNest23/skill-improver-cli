@@ -154,7 +154,7 @@ class GhPullRequestGateway(PullRequestGateway):
 
     def get_status(self, repo_root: Path, pr: PullRequestInfo) -> PullRequestInfo:
         result = subprocess.run(
-            ["gh", "pr", "view", pr.branch_name, "--json", "state,mergedBy,mergedAt,number,url,headRefOid"],
+            ["gh", "pr", "view", pr.branch_name, "--json", "state,mergedBy,mergedAt,number,url,headRefOid,mergeCommit"],
             cwd=repo_root,
             capture_output=True,
             text=True,
@@ -177,6 +177,7 @@ class GhPullRequestGateway(PullRequestGateway):
             merged_by=(data.get("mergedBy") or {}).get("login"),
             merged_at=data.get("mergedAt"),
             head_sha=data.get("headRefOid"),
+            merge_sha=(data.get("mergeCommit") or {}).get("oid"),
         )
 
     @staticmethod
@@ -432,6 +433,14 @@ class PullRequestFlow:
         same_commits = None
         if pr.head_sha and refreshed.head_sha:
             same_commits = pr.head_sha == refreshed.head_sha
+        commits = [c for c in (refreshed.merge_sha, refreshed.head_sha) if c]
+        if commits and skill.content_hash != expected_content_hash and not any(
+            git_utils.is_in_checkout(repo_root, c) for c in commits
+        ):
+            return PullRequestOutcome(
+                state=ChangeState.AWAITING_APPROVAL, pr=refreshed,
+                detail="the PR is merged but this checkout does not have it: pull, then run again",
+            )
         return self._confirm_merge(skill, change_id, refreshed, expected_content_hash, same_commits)
 
     # --- Apply's action in this mode: verify-only confirmation --------

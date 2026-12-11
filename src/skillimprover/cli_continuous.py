@@ -58,6 +58,7 @@ class _Session(Session):
             window_days=self.config.feedback_window_days,
             tool_version=_TOOL_VERSION,
             lock=self.locks.hold,
+            redact_notes=self.config.get("feedback", "redact_before_log"),
         )
 
     def knowledge(self):

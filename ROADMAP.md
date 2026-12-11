@@ -24,6 +24,4 @@ Ideas, roughly in order. Open an issue before starting a large one.
 ## Known gaps
 - One edit per skill per run in review mode: commit it, then run `apply` again.
 - Only the body is edited. A finding about the description is answered in the body, not in the frontmatter.
-- Rolling back an update delivered to the Claude API forgets the skill's id, so the next delivery creates a new one.
-- A lock left by a killed process has to be deleted by hand.
 - The knowledge cache is keyed by library or topic, so evidence for one finding can be reused for another about the same subject.

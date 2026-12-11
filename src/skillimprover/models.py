@@ -493,6 +493,7 @@ class PullRequestInfo:
     merged_by: str | None = None
     merged_at: str | None = None
     head_sha: str | None = None  # the last commit on the PR's branch
+    merge_sha: str | None = None  # the commit the merge made on the base branch
 
 
 @dataclass(frozen=True)

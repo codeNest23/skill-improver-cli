@@ -793,18 +793,43 @@ def _build_audit_log(config: Config, project_root: Path) -> AuditLog:
     )
 
 
+def _unchecked_applies(log: AuditLog) -> list[dict]:
+    """Only while the file still holds that edit, uncommitted. Committing,
+    reverting, changing or removing it is the person's answer."""
+    ingest = IngestStage(_default_adapters())
+    waiting = []
+    for entry in log.find_unchecked_applies():
+        path = Path(entry["path"]) if entry.get("path") else None
+        if path is not None:
+            if not path.is_file():
+                continue
+            repo = git_utils.find_repo_root(path)
+            if repo is not None and git_utils.is_working_tree_clean(repo, path):
+                continue
+            try:
+                if entry.get("version_after") and ingest.ingest(path).content_hash != entry["version_after"]:
+                    continue
+            except (NoAdapterError, OSError, ValueError):
+                pass  # unreadable now: still worth a look
+        waiting.append(entry)
+    return waiting
+
+
 def _warn_unconfirmed_applies(config: Config, project_root: Path) -> None:
     """plan.md §5 stage 10: the next run surfaces an apply that never
     confirmed. Read-only; does nothing in a project with no log."""
     if not (project_root / config.raw["logging"]["log_path"]).is_file():
         return
     try:
-        unconfirmed = _build_audit_log(config, project_root).find_unconfirmed_applies()
+        log = _build_audit_log(config, project_root)
+        unconfirmed, unchecked = log.find_unconfirmed_applies(), _unchecked_applies(log)
     except (OSError, ValueError) as exc:
         print(f"warning: the audit log could not be read: {exc}")
         return
     for entry in unconfirmed:
         print(f"apply_unconfirmed: change_id={entry.get('change_id')} skill={entry.get('skill')} ts={entry.get('ts')} — needs human reconciliation")
+    for entry in unchecked:
+        print(f"apply_unchecked: change_id={entry.get('change_id')} skill={entry.get('skill')} — never checked: review it with git diff, then commit or revert it")
 
 
 def _warn_policy_drift(config: Config, project_root: Path) -> None:
