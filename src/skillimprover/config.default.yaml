@@ -52,6 +52,7 @@ models:
 research:
   source_priority: [security_advisories, official_docs, changelogs, papers, blogs]
   max_sources_per_finding: 5
+  verify_sources: true  # open cited pages and warn if what an edit adds is not on them
   trusted_domains: {}   # name: [example.com/docs]; "*.example.com" also allows its subdomains
 
 testing:
@@ -75,6 +76,7 @@ quality_guards:
   max_propose_test_iterations: 3
   section_scope_slack_lines: 2
   min_test_coverage_for_auto_apply: 1.0
+  auto_apply_scope: versions   # policy mode: "versions" = only newer versions of declared dependencies; "any" = all
 
 autonomy:
   mode: review            # review | pull_request | policy | dry_run

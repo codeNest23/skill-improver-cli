@@ -3,7 +3,7 @@
 Ideas, roughly in order. Open an issue before starting a large one.
 
 ## Make the verdict more trustworthy
-- Check each reported claim against the page it cites. In the [field test](docs/field-test-2026-12.md) one wrong claim led to a wrong edit.
+- Check whole claims against the cited page, not only the terms an edit adds ([field test](docs/field-test-2026-12.md)).
 - Read the other files of a skill, not only their names.
 - Repeat each judgement, judge both orders, allow ties, and report wins and losses rather than a mean.
   Language-model judges change their verdict on identical input often enough to matter ([study](https://arxiv.org/html/2606.13685v1)).

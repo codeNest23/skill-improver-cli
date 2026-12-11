@@ -27,7 +27,7 @@ from skillimprover.adapters.zip import ZipAdapter
 from skillimprover.budget import BudgetExceededError, BudgetTrackingGateway, RunBudget
 from skillimprover.config import Config, ConfigLoader
 from skillimprover.delivery import Deliverer
-from skillimprover import git_utils
+from skillimprover import git_utils, sources
 from skillimprover.gateway import AnthropicGateway, GatewayError, ModelGateway
 from skillimprover.locks import LockWaitTimeout, SkillLockManager
 from skillimprover.models import (
@@ -433,6 +433,7 @@ class TextReportFormatter:
             f"    test: old={result.old_score:.2f} new={result.new_score:.2f} "
             f"held_out_pass={result.held_out_pass} coverage={result.coverage_of_touched_sections:.2f}",
         ]
+        lines.extend(f"    warning: this edit {flag}" for flag in diff.risk_flags)
         lines.extend(f"      {line}" for line in diff.hunk.splitlines())
         return lines
 
@@ -682,6 +683,7 @@ def _build_audit_runner(
         max_diff_lines=config.quality_guards_max_diff_lines_per_change,
         max_diff_lines_structural=config.quality_guards_max_diff_lines_per_change_structural,
         section_scope_slack_lines=config.quality_guards_section_scope_slack_lines,
+        page_reader=sources.read_page if config.get("research", "verify_sources") else None,
     )
     test = TestStage(
         gateway,
@@ -732,6 +734,7 @@ def _build_horizon_scan_runner(config: Config, gateway: ModelGateway, project_ro
         max_diff_lines=config.quality_guards_max_diff_lines_per_change,
         max_diff_lines_structural=config.quality_guards_max_diff_lines_per_change_structural,
         section_scope_slack_lines=config.quality_guards_section_scope_slack_lines,
+        page_reader=sources.read_page if config.get("research", "verify_sources") else None,
     )
     test = TestStage(
         gateway,
@@ -1088,6 +1091,9 @@ def _build_parser() -> argparse.ArgumentParser:
     log_verify_parser = log_subparsers.add_parser("verify", help="verify the hash+MAC chain and list unconfirmed applies")
     log_verify_parser.add_argument("--project-root", default=".", help="project root (default: current directory)")
     log_verify_parser.set_defaults(handler=_run_log_verify_command)
+    from skillimprover import cli_redact  # imported here: it builds on this module
+
+    cli_redact.register(log_subparsers)
 
     triggers_parser = subparsers.add_parser("triggers", help="out-of-band trigger checks (plan.md §12 P6)")
     triggers_subparsers = triggers_parser.add_subparsers(dest="triggers_command", required=True)

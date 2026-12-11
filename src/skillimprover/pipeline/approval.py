@@ -65,7 +65,13 @@ class CliApprovalPrompter(ApprovalPrompter):
         show(f"test: old={test_result.old_score:.2f} new={test_result.new_score:.2f} held_out_pass={test_result.held_out_pass}")
         show(diff.hunk)
         if diff.sources:
-            show("Sources, as summarised by the model and not checked. Open them before you approve:")
+            checked = {
+                "confirmed": "Every new command, flag and version was found on a cited page; the sentences around them were not checked.",
+                "missing": "SOME OF WHAT THIS EDIT ADDS IS NOT ON ANY CITED PAGE (see the warning above).",
+                "unreadable": "None of these pages could be opened, so nothing was checked.",
+                "nothing": "This edit adds no command, flag or version, so there was nothing to check.",
+            }.get(diff.source_check, "They were not checked.")
+            show(f"Sources, as summarised by the model. {checked} Open them before you approve:")
             for url, claim in diff.sources:
                 show(f"  {url}\n    {' '.join(claim.split())}")
         if test_result.advisory_only:

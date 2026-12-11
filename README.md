@@ -121,6 +121,7 @@ Notes:
 | `feedback`, `monitor` | Report problems and run what has come due |
 | `horizon-scan` | Look for better approaches in the skill's field |
 | `log verify` | Check the audit log has not been rewritten or cut |
+| `log redact` | Remove a leaked value from what the tool stored (`--ask` for exact text) |
 
 `skillimp <command> --help` lists every option. [plan.md](plan.md) is the original design; not everything in it is built.
 
@@ -137,7 +138,9 @@ It exits 1 on errors and 2 if it found no skill to check.
 - Only a file that git tracks and that has no uncommitted change is written, so there is always something to roll back to.
 - Branches and commits contain the skill file only, never your other work.
 - The frontmatter is carried over exactly as you wrote it.
-- You are warned when an edit adds a link or a shell command, or tested worse.
+- The cited pages are opened, and you are warned when a command, flag or version the edit adds is not on them.
+- You are warned when an edit changes any code, adds a link, or tested worse.
+- Without a person, policy mode applies only newer versions of dependencies the skill declares.
 - A provider's key goes to that provider's own address; a project's config file cannot redirect it.
 - Claude Code is run with no tools (web search only during research), settings, hooks or MCP servers.
 
@@ -145,7 +148,7 @@ These reduce risk; they do not remove it. Skill text and web pages are untrusted
 
 ## Limits
 
-Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill: nothing checks that a source says what the model reports, so open the sources before you approve. The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
+Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill. Cited pages are now checked for the commands and versions an edit adds, not for whether its sentences are true, so still open the sources. The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

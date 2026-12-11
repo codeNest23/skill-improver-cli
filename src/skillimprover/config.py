@@ -52,6 +52,7 @@ def _select_models(data: dict, overrides: dict) -> None:
     llm = data["llm"]
     llm["provider"] = os.environ.get("SKILLIMP_PROVIDER") or llm["provider"]
     llm["model"] = os.environ.get("SKILLIMP_MODEL") or llm["model"]
+    llm["base_url"] = os.environ.get("SKILLIMP_BASE_URL") or llm["base_url"]
     provider = PROVIDERS.get(llm["provider"])
     if provider is None:
         raise SystemExit(f"unknown llm.provider {llm['provider']!r}; choose one of: {', '.join(PROVIDERS)}")
