@@ -5,6 +5,7 @@ Code global/project, claude.ai, Claude API, plain text). plan.md §5 stage
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -19,6 +20,17 @@ from skillimprover.adapters.zip import ZipAdapter
 from skillimprover.git_utils import GitError
 from skillimprover.models import DeliveryResult, DeliveryStatus, DeliveryTarget, InstallRecord, SkillModel
 from skillimprover.pipeline.log import AuditLog
+
+
+def file_hash(directory: str | None) -> str | None:
+    """Of every file installed in `directory`; None for a target that is not a skill folder."""
+    root = Path(directory or "")
+    if not directory or not (root / "SKILL.md").is_file():
+        return None
+    digest = hashlib.sha256()
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
 
 
 class InstallsTracker:
@@ -41,6 +53,8 @@ class InstallsTracker:
             delivered_at=raw["delivered_at"],
             skill_api_id=raw.get("skill_api_id"),
             skill_version_id=raw.get("skill_version_id"),
+            source=raw.get("source"),
+            file_hash=raw.get("file_hash"),
         )
 
     def record(self, skill_name: str, record: InstallRecord) -> None:
@@ -48,8 +62,9 @@ class InstallsTracker:
         entry = {"version": record.version, "delivered_at": record.delivered_at}
         if record.skill_api_id:
             entry["skill_api_id"] = record.skill_api_id
-        if record.skill_version_id:
-            entry["skill_version_id"] = record.skill_version_id
+        for name in ("skill_version_id", "source", "file_hash"):
+            if getattr(record, name):
+                entry[name] = getattr(record, name)
         data.setdefault(skill_name, {})[record.target.value] = entry
         self._write(data)
         self._log_change(skill_name, record.target, entry)
@@ -387,6 +402,8 @@ class DeliverStage:
                         delivered_at=datetime.now(timezone.utc).isoformat(),
                         skill_api_id=result.skill_api_id,
                         skill_version_id=result.skill_version_id,
+                        source=str(skill.source.file.resolve()),
+                        file_hash=file_hash(result.installed_path_or_url),
                     ),
                 )
             results.append(result)

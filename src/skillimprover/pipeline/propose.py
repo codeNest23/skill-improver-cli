@@ -147,6 +147,10 @@ class ProposeStage:
             change_type = ChangeType.FEEDBACK_DERIVED  # set by provenance, never by the writer's own claim (§7)
 
         hunk, leaked_line_count = self._build_hunk(skill, new_text_by_section, touched_sections)
+        # Test coverage is measured on what actually changed, not on what the writer says.
+        changed = [sid for sid, text in new_text_by_section.items() if text != by_id[sid].text]
+        undeclared = [sid for sid in changed if sid not in touched_sections]
+        touched_sections = [*touched_sections, *undeclared]
         if touches_own_controls(hunk):
             change_type, risk_level = ChangeType.PIPELINE_SELF_EDIT, max(
                 (risk_level, RiskLevel.HIGH), key=list(RiskLevel).index
@@ -159,11 +163,14 @@ class ProposeStage:
             "\n".join(s.text for s in skill.body_sections),
             "\n".join(new_text_by_section.get(s.id, s.text) for s in skill.body_sections),
         )
+        if undeclared:
+            flags.append(f"changes a section it did not declare: {', '.join(undeclared)}")
         if flags:
             risk_level = max((risk_level, RiskLevel.HIGH), key=list(RiskLevel).index)
 
         return ProposedDiff(
             risk_flags=tuple(flags),
+            sources=tuple((evidence[i].url, evidence[i].claim) for i in evidence_ids),
             finding=finding,
             hunk=hunk,
             touched_sections=touched_sections,

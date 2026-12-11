@@ -23,11 +23,6 @@ from skillimprover.pipeline.ingest import IngestStage, NoAdapterError
 from skillimprover.pipeline.monitor import ModelAdvisoryChecker, MonitorStage, MonitorStore, Trigger, TriggerKind
 from skillimprover.pipeline.release_watch import PyPiReleaseChecker, ReleaseWatchStage, ReleaseWatermarkStore
 from skillimprover.pipeline.research import ResearchStage
-from skillimprover.state_machine import ChangeState
-
-# An outcome in one of these states leaves its trigger queued for a later run.
-_UNFINISHED_STATES = {ChangeState.FAILED.value, ChangeState.ROLLBACK_FAILED.value, ChangeState.AWAITING_APPROVAL.value}
-
 
 def _is_interactive() -> bool:
     return sys.stdin.isatty()
@@ -230,7 +225,7 @@ class _TriggerRunner:
             print(f"{held_back} opportunity finding(s) not proposed: not enough corroborating evidence")
         print(cli.TextReportFormatter().format_change_outcomes(outcomes))
 
-        if self._dry_run or any(o.state in _UNFINISHED_STATES for o in outcomes):
+        if self._dry_run or any(o.state not in cli.DONE_STATES for o in outcomes):
             return True
         if trigger.kind is TriggerKind.HORIZON_SCAN and not result.findings:
             cli._build_audit_log(config, root).append(

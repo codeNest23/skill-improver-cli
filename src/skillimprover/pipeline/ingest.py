@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from skillimprover.adapters import FormatAdapter
+from skillimprover.adapters.embedded import EmbeddedAdapter
 from skillimprover.adapters.skill_md import SkillMdAdapter
 from skillimprover.models import SkillModel
 
@@ -31,7 +32,8 @@ class IngestStage:
         a repository source skips the preconditions its adapter applies."""
         if skill.source.kind != "git_repo":
             return self.ingest(skill.source.file)
-        fresh = SkillMdAdapter().read(skill.source.path)
+        reader = EmbeddedAdapter() if skill.format == "prompt_embedded" else SkillMdAdapter()
+        fresh = reader.read(skill.source.path)
         fresh.source = skill.source
         return fresh
 

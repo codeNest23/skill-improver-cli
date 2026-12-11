@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed after merge (second review and a field test on public skills)
+- Policy mode could auto-apply an edit to a section the writer had not declared, without tests for it.
+- `rollback` could delete an earlier Claude API upload, missed copies delivered by hand and could not be retried.
+- A config value of the wrong type silently disabled exclusions.
+- Two skills with one name overwrote each other; a hand-edited installed copy was overwritten.
+- A merged pull request was never confirmed.
+- A failed run used up its trigger and exited 0; one broken skill file stopped the whole run.
+- Stopping the process during the post-apply check left an unchecked edit.
+- `--repo` wrote marked `CLAUDE.md` files to the checkout instead of a branch; zips lost script permissions.
+- The approval prompt did not show the sources behind an edit.
+- The audit reported supporting files as missing because it did not know they were there.
+- `lint` reported a placeholder link in an example as broken.
+- CI: Python 3.9 runs on Ubuntu 24.04.
+
 ### Added
 - Model providers: Claude Code, Ollama, OpenAI, NVIDIA, AWS Bedrock, Azure, Gemini, Groq, OpenRouter and any
   OpenAI-compatible endpoint (`--provider`, `--model`, `--base-url`).

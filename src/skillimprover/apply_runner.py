@@ -10,8 +10,14 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from skillimprover.budget import BudgetExceededError
+from skillimprover.gateway import GatewayError
 from skillimprover.locks import LockWaitTimeout
-from skillimprover.models import ApprovalDecision, ProposedDiff, ResearchResult, SkillModel, TestResult
+from skillimprover.models import (
+    ApprovalDecision, ChangeType, Finding, FindingCategory, ProposedDiff, ResearchResult, RiskLevel, SkillModel,
+    TestResult,
+)
+from skillimprover.pipeline.ingest import NoAdapterError
 from skillimprover.pipeline.apply import ApplyOutcome
 from skillimprover.state_machine import ChangeState, FailureReason
 
@@ -101,15 +107,17 @@ class ApplyRunner:
                     if not verification.ok:  # plan.md §6: verify before trusting any logged state
                         return SkillAuditResult(path=path, error=f"audit log is untrusted at entry "
                                                 f"{verification.broken_at}: {verification.reason}"), []
+                self._just_closed: set[str] = set()
+                settled = self._settle(path) if self._mode == "pull_request" else []
                 [result] = self._audit_runner.run([path])
                 if result.error or not result.skill:
-                    return result, []
+                    return result, settled
                 self._record_run(result)
-                handled: list[ChangeOutcome] = []
+                handled: list[ChangeOutcome] = list(settled)
                 written = False  # an uncommitted edit blocks every later one to the same file
                 for proposal, research in zip(result.proposals, result.research_results):
-                    if proposal is None:
-                        continue
+                    if proposal is None or proposal.diff.shape() in self._just_closed:
+                        continue  # a reviewer just said no to this one
                     if written:
                         handled.append(ChangeOutcome(
                             result.skill, proposal.diff, proposal.test_result, ChangeState.AWAITING_APPROVAL.value,
@@ -122,6 +130,31 @@ class ApplyRunner:
                 return result, handled
         except LockWaitTimeout as exc:
             return SkillAuditResult(path=path, error=str(exc)), []
+
+    def _settle(self, path: Path) -> list[ChangeOutcome]:
+        """Confirms or closes pull requests opened by earlier runs."""
+        try:
+            skill = self._audit_runner.ingest(path)
+        except (NoAdapterError, OSError):
+            return []  # the audit reports it
+        outcomes = []
+        now = datetime.now(timezone.utc).isoformat()
+        for shape, pr in self._pull_request_flow.settle(skill):
+            if pr.state is ChangeState.AWAITING_APPROVAL:
+                if pr.detail and "pull" in pr.detail:
+                    print(pr.detail)
+                continue
+            if pr.state is ChangeState.REJECTED:
+                self._just_closed.add(shape)
+                self._memory.record_rejection(skill.skill_id, shape, "pr_closed_without_merge", now)
+            elif pr.state is ChangeState.POST_APPLY_CHECK:
+                self._memory.record_approval(skill.skill_id, shape, "pull request merged", now)
+            diff = ProposedDiff(Finding(FindingCategory.DRIFT, "pull request opened earlier", "low"), "", [], "", [],
+                                RiskLevel.LOW, ChangeType.DESCRIPTION, {})
+            outcome = ChangeOutcome(skill, diff, TestResult(0.0, 0.0, "", None, 1.0), pr.state.value, detail=pr.detail)
+            self._write_changelog(outcome)
+            outcomes.append(outcome)
+        return outcomes
 
     def _record_run(self, result) -> None:
         if self._mode == "dry_run":
@@ -198,7 +231,11 @@ class ApplyRunner:
             if decision.request_changes and revision < _MAX_REVISIONS:
                 if self._journal:
                     self._journal.event(skill, "proposed", change_id=change_id, detail=f"changes requested: {decision.reason}")
-                revised = self._audit_runner.repropose(result, research, decision.reason or "")
+                try:
+                    revised = self._audit_runner.repropose(result, research, decision.reason or "")
+                except (GatewayError, BudgetExceededError) as exc:
+                    print(f"Could not make a new edit: {exc}")
+                    revised = None
                 if revised is None:
                     print("The model produced no different edit; showing the same one again.")
                 outcome = revised or outcome

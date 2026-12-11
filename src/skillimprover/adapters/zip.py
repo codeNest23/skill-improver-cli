@@ -93,7 +93,11 @@ class ZipAdapter(FormatAdapter):
             shutil.rmtree(extracted_root)
         extracted_root.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(archive_path) as archive:
-            archive.extractall(extracted_root)
+            for info in archive.infolist():
+                written = Path(archive.extract(info, extracted_root))
+                mode = (info.external_attr >> 16) & 0o777
+                if mode and written.is_file():
+                    written.chmod(mode | 0o600)  # keep scripts executable
         return extracted_root
 
     @staticmethod
@@ -114,4 +118,6 @@ class ZipAdapter(FormatAdapter):
             for file_path in sorted(source_root.rglob("*")):
                 if file_path.is_file():
                     archive.write(file_path, arcname=file_path.relative_to(source_root))
+        if archive_path.exists():
+            os.chmod(temp_path, archive_path.stat().st_mode & 0o777)
         os.replace(temp_path, archive_path)

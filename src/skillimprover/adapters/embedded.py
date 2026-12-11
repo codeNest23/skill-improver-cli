@@ -29,12 +29,11 @@ import json
 import re
 from pathlib import Path
 
-from skillimprover.adapters import FormatAdapter, atomic_write, parse_markdown_sections, render_sections
+from skillimprover.adapters import FormatAdapter, atomic_write, headings, parse_markdown_sections, render_sections
 from skillimprover.models import IngestStatus, ProposedDiff, SkillModel, SourceInfo
 
 _MARKER_START = re.compile(r"<!--\s*skillimp:([A-Za-z0-9_-]+):start\s*-->")
 _MARKER_END_TEMPLATE = r"<!--\s*skillimp:{}:end\s*-->"
-_HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 _IMPERATIVE_PATTERN = re.compile(r"^\s*(use|run|call|read|write|check|always|never|do not)\b", re.IGNORECASE)
 
 
@@ -120,19 +119,12 @@ class EmbeddedAdapter(FormatAdapter):
         section. Returns the candidate's line range and heading, or
         None; never writes markers itself (plan.md: "the tool never
         adds markers unilaterally")."""
-        lines = text.splitlines()
-        for i, line in enumerate(lines):
-            heading_match = _HEADING_PATTERN.match(line)
-            if not heading_match:
-                continue
-            body_lines = []
-            for later in lines[i + 1 :]:
-                if _HEADING_PATTERN.match(later):
-                    break
-                body_lines.append(later)
-            if any(_IMPERATIVE_PATTERN.match(b) for b in body_lines):
-                end = i + 1 + len(body_lines)
-                return {"heading": heading_match.group(2), "line_range": (i + 1, end)}
+        lines = text.rstrip("\n").split("\n")
+        found = headings(lines)  # a "# comment" in a code block is not a heading
+        for i, title in found.items():
+            end = min((j for j in found if j > i), default=len(lines))
+            if any(_IMPERATIVE_PATTERN.match(b) for b in lines[i + 1 : end]):
+                return {"heading": title, "line_range": (i + 1, end)}
         return None
 
     @staticmethod

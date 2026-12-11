@@ -15,13 +15,14 @@ from pathlib import Path
 import yaml
 
 from skillimprover import cli
-from skillimprover.adapters import slugify_heading
+from skillimprover.adapters import atomic_write, slugify_heading
 from skillimprover.adapters.embedded import EmbeddedAdapter
 from skillimprover.adapters.pasted import PastedAdapter
 from skillimprover.cli_common import Session, add_command
 from skillimprover.git_utils import current_user_identity
 from skillimprover.pipeline.ingest import NoAdapterError
 from skillimprover.pipeline.project_ingest import ConfirmedTests, MarkerHashes
+from skillimprover.terminal import printable
 
 
 def _ask(question: str) -> bool:
@@ -104,7 +105,7 @@ def _propose_markers(session: Session, interactive: bool) -> None:
             log.append({**entry, "state": state, "ts": datetime.now(timezone.utc).isoformat(), **extra})
         if not approved:
             continue
-        path.write_text(new_text, encoding="utf-8")
+        atomic_write(path, new_text)  # keeps CRLF line endings and permissions
         skill = session.ingest.ingest(path)
         MarkerHashes(session.root / ".skillimprover" / "markers.json").set(skill.skill_id, EmbeddedAdapter.outside_hash(path))
 
@@ -118,8 +119,10 @@ def _run_paste(args: argparse.Namespace) -> int:
     result = runner.run_skill(skill)
     print(cli.TextReportFormatter().format([result]))
     for outcome in filter(None, result.proposals):
-        print(f"\n--- revised text for: {outcome.diff.finding.detail} ---")
-        print(PastedAdapter().render(skill, outcome.diff))
+        print(printable(f"\n--- revised text for: {outcome.diff.finding.detail} ---"))
+        for flag in outcome.diff.risk_flags:
+            print(printable(f"Warning: this edit {flag}."))
+        print(printable(PastedAdapter().render(skill, outcome.diff)))
     return 0
 
 
@@ -133,7 +136,7 @@ def _run_tests(args: argparse.Namespace) -> int:
     kept = store.load(skill.skill_id)
     stage = cli._build_test_stage(session.config, cli._build_gateway(session.config))
     for test in stage.generate_tests(skill):
-        if _ask(f"Use this as a test (section {test.covers_section or '-'})?\n  {test.input}\n"):
+        if _ask(printable(f"Use this as a test (section {test.covers_section or '-'})?\n  {test.input}\n")):
             kept.append(type(test)(f"confirmed-{uuid.uuid4().hex[:8]}", test.input, test.covers_section, True))
     store.save(skill.skill_id, kept)
     print(f"{len(kept)} confirmed test(s) for {skill.name}")

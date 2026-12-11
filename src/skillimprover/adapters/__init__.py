@@ -63,7 +63,7 @@ def slugify_heading(heading: str, *, used: set[str]) -> str:
     return slug
 
 
-def _headings(lines: list[str]) -> dict[int, str]:
+def headings(lines: list[str]) -> dict[int, str]:
     """{line index: title}, skipping fenced code, where `# ...` is a comment."""
     found: dict[int, str] = {}
     fence = None
@@ -114,15 +114,15 @@ def parse_markdown_sections(body_text: str) -> list[BodySection]:
     used_ids: set[str] = set()
     heading_starts: list[tuple[int, str | None]] = []
 
-    headings = _headings(lines)
-    first_heading_line = min(headings, default=None)
+    found = headings(lines)
+    first_heading_line = min(found, default=None)
     if first_heading_line is None:
         if body_text.strip():
             heading_starts.append((1, None))
     else:
         if any(line.strip() for line in lines[:first_heading_line]):
             heading_starts.append((1, None))
-        heading_starts.extend((i + 1, title) for i, title in headings.items())
+        heading_starts.extend((i + 1, title) for i, title in found.items())
 
     for idx, (start, heading) in enumerate(heading_starts):
         end = heading_starts[idx + 1][0] - 1 if idx + 1 < len(heading_starts) else len(lines)

@@ -17,6 +17,7 @@ from skillimprover.pipeline.deliver import (
     DeliverStage,
     DownloadDeliveryAdapter,
     InstallsTracker,
+    file_hash,
     PlainTextDeliveryAdapter,
 )
 from skillimprover.state_machine import ChangeState
@@ -75,14 +76,16 @@ class Deliverer:
         self._journal.event(skill, "rolled_back", change_id=change_id, detail="delivery failed")
         return ChangeState.ROLLED_BACK.value, detail
 
-    def rollback_targets(self, skill: SkillModel, targets: list[DeliveryTarget]) -> list[DeliveryResult]:
+    def rollback_targets(
+        self, skill: SkillModel, targets: list[DeliveryTarget], *, version: str | None = None
+    ) -> list[DeliveryResult]:
         """`skill` is the restored version. A local copy is re-written with it:
         git cannot restore one that was never committed, and nothing is deleted."""
         results = []
         for target in targets:
             installed: InstallRecord | None = self._installs.get(skill.name, target)
-            if installed is None:
-                continue
+            if installed is None or (version is not None and installed.version != version):
+                continue  # something else is there now; leave it
             if target in _LOCAL:
                 results.extend(self.deliver(skill, [target]))
                 continue
@@ -106,6 +109,11 @@ class Deliverer:
             return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"unsafe skill name {skill.name!r}")
         if target in _PACKAGE_ONLY and skill.format != "skill_md":
             return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{skill.format} skills cannot be installed as a package")
+        installed = self._installs.get(skill.name, target)
+        other = installed and installed.source
+        # A source that no longer exists was moved or renamed, not replaced by a namesake.
+        if other and other != str(skill.source.file.resolve()) and Path(other).exists():
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"another skill called {skill.name!r} was installed there")
         if target not in _LOCAL:
             return None
         if skill.source.kind == "git_repo":
@@ -120,6 +128,8 @@ class Deliverer:
         if (directory / "SKILL.md").exists() and self._installs.get(skill.name, target) is None:
             # Something this tool did not put there: overwriting it could lose work.
             return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{directory} already holds a skill skillimp did not install")
+        if installed and installed.file_hash and file_hash(str(directory)) not in (None, installed.file_hash):
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{directory} was edited by hand since it was installed")
         return None
 
     def _adapter(self, target: DeliveryTarget):

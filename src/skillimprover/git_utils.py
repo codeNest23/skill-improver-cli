@@ -161,6 +161,11 @@ def current_branch(repo_root: Path) -> str:
     return result.stdout.strip()
 
 
+def head_commit(repo_root: Path) -> str:
+    result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=True)
+    return result.stdout.strip()
+
+
 def current_position(repo_root: Path) -> str:
     """What to check out to get back here: the branch, or the commit if detached."""
     branch = current_branch(repo_root)

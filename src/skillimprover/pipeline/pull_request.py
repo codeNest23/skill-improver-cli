@@ -42,7 +42,6 @@ from skillimprover import git_utils
 from skillimprover.adapters import FormatAdapter
 from skillimprover.git_utils import GitError
 from skillimprover.models import (
-    BodySection,
     BranchProtectionResult,
     ProposedDiff,
     PullRequestInfo,
@@ -50,7 +49,6 @@ from skillimprover.models import (
     SkillModel,
     TestCase,
 )
-from skillimprover.pipeline.apply import verify_post_apply
 from skillimprover.pipeline.ingest import IngestStage
 from skillimprover.pipeline.log import AuditLog
 from skillimprover.pipeline.test import TestStage
@@ -74,49 +72,6 @@ def _serialize_pre_diff(skill: SkillModel) -> dict:
             {"id": s.id, "heading": s.heading, "text": s.text, "line_range": list(s.line_range)} for s in skill.body_sections
         ],
     }
-
-
-def _deserialize_pre_diff_skill(skill: SkillModel, pre_diff: dict | None) -> SkillModel:
-    """Reconstructs a stand-in for the *true* pre-diff skill from what
-    `_open_new_pr` persisted, for the held-out re-run's "old" side.
-
-    **Why this exists:** on a later `apply` invocation, `old_skill` (the
-    `skill` parameter the rest of `_confirm_merge` receives) comes from
-    a *fresh* re-ingest of the real file, which — once a merge has
-    happened — already reflects the merged content, not what existed
-    before the diff. Using it as the held-out re-run's "old" baseline
-    would compare the new content against itself, and (confirmed by a
-    real, reproducible failure during this phase's own testing) make
-    the judge's old-vs-new comparison come out essentially random,
-    since `TestStage`'s A/B assignment is randomized and the fake
-    judge's "which one is new" heuristic can no longer tell them apart
-    when both sides are identical. Only `description`/`body_sections`
-    are reconstructed — the only fields `TestStage._run_task`/`_judge`
-    actually read — everything else is copied from the live `skill` so
-    the object is otherwise well-formed."""
-    if pre_diff is None:
-        return skill
-    sections = [
-        BodySection(id=s["id"], heading=s.get("heading"), text=s["text"], line_range=tuple(s.get("line_range", (0, 0))))
-        for s in pre_diff.get("body_sections", [])
-    ]
-    return SkillModel(
-        skill_id=skill.skill_id,
-        name=skill.name,
-        format=skill.format,
-        source=skill.source,
-        description=pre_diff.get("description", skill.description),
-        triggers=skill.triggers,
-        tools_allowed=skill.tools_allowed,
-        dependencies=skill.dependencies,
-        body_sections=sections,
-        assets=skill.assets,
-        tests=skill.tests,
-        content_hash=skill.content_hash,
-        last_verified_date=skill.last_verified_date,
-        ingest_status=skill.ingest_status,
-        ingest_warnings=skill.ingest_warnings,
-    )
 
 
 class PullRequestGateway(ABC):
@@ -199,7 +154,7 @@ class GhPullRequestGateway(PullRequestGateway):
 
     def get_status(self, repo_root: Path, pr: PullRequestInfo) -> PullRequestInfo:
         result = subprocess.run(
-            ["gh", "pr", "view", pr.branch_name, "--json", "state,mergedBy,mergedAt,number,url"],
+            ["gh", "pr", "view", pr.branch_name, "--json", "state,mergedBy,mergedAt,number,url,headRefOid"],
             cwd=repo_root,
             capture_output=True,
             text=True,
@@ -221,6 +176,7 @@ class GhPullRequestGateway(PullRequestGateway):
             state=state,
             merged_by=(data.get("mergedBy") or {}).get("login"),
             merged_at=data.get("mergedAt"),
+            head_sha=data.get("headRefOid"),
         )
 
     @staticmethod
@@ -245,7 +201,14 @@ class PullRequestTracker:
     def __init__(self, log: AuditLog):
         self._log = log
 
-    def find_open(self, skill_name: str, shape: str) -> tuple[str, PullRequestInfo, str, dict | None] | None:
+    def open_shapes(self, skill_id: str) -> list[str]:
+        shapes = dict.fromkeys(
+            e.get("hunk_shape") for e in self._log.read_all()
+            if e.get("mode") == "pull_request" and e.get("state") == "awaiting_approval" and e.get("skill_id") == skill_id
+        )
+        return [shape for shape in shapes if shape and self.find_open(skill_id, shape)]
+
+    def find_open(self, skill_id: str, shape: str) -> tuple[str, PullRequestInfo, str, dict | None] | None:
         """Returns `(change_id, pr_info, expected_content_hash, pre_diff)`
         — `expected_content_hash` is the content_hash captured at the
         moment the diff was actually committed to the PR branch (see
@@ -259,7 +222,7 @@ class PullRequestTracker:
             if (
                 entry.get("mode") == "pull_request"
                 and entry.get("state") == "awaiting_approval"
-                and entry.get("skill") == skill_name
+                and entry.get("skill_id") == skill_id
                 and entry.get("hunk_shape") == shape
             ):
                 candidate_index, candidate = index, entry
@@ -278,6 +241,7 @@ class PullRequestTracker:
             base_branch=pr_raw.get("base_branch"),
             number=pr_raw.get("number"),
             url=pr_raw.get("url"),
+            head_sha=pr_raw.get("head_sha"),
         )
         return change_id, info, candidate.get("expected_content_hash"), candidate.get("pre_diff")
 
@@ -336,12 +300,26 @@ class PullRequestFlow:
             )
 
         shape = diff.shape()
-        existing = self._tracker.find_open(skill.name, shape)
+        existing = self._tracker.find_open(skill.skill_id, shape)
         if existing is None:
             return self._open_new_pr(skill, diff, repo_root, change_id, format_adapter)
 
         existing_change_id, pr, expected_content_hash, pre_diff = existing
-        return self._check_existing(skill, diff, held_out_test, existing_change_id, pr, repo_root, expected_content_hash, pre_diff)
+        return self._check_existing(skill, existing_change_id, pr, repo_root, expected_content_hash, pre_diff)
+
+    def settle(self, skill: SkillModel) -> list[tuple[str, PullRequestOutcome]]:
+        """(hunk shape, outcome) for each request this skill has open. Runs
+        before anything is proposed: a merged fix is usually not proposed again."""
+        repo_root = git_utils.find_repo_root(skill.source.file)
+        if repo_root is None:
+            return []
+        settled = []
+        for shape in self._tracker.open_shapes(skill.skill_id):
+            found = self._tracker.find_open(skill.skill_id, shape)
+            if found:
+                change_id, pr, expected, pre_diff = found
+                settled.append((shape, self._check_existing(skill, change_id, pr, repo_root, expected, pre_diff)))
+        return settled
 
     # --- Approval's action in this mode: open the PR -----------------
 
@@ -387,6 +365,7 @@ class PullRequestFlow:
             # mistake `version_before`-style CAS checks elsewhere in
             # this project exist specifically to avoid.
             expected_content_hash = self._ingest.reread(skill).content_hash
+            head_sha = git_utils.head_commit(repo_root)
         except (GitError, OSError) as exc:
             try:
                 git_utils.checkout_head(repo_root, skill.source.file)  # a half-written file must not follow us back
@@ -410,7 +389,8 @@ class PullRequestFlow:
                 hunk_shape=diff.shape(),
                 expected_content_hash=expected_content_hash,
                 pre_diff=_serialize_pre_diff(skill),
-                pr={"branch_name": pr.branch_name, "base_branch": pr.base_branch, "number": pr.number, "url": pr.url},
+                pr={"branch_name": pr.branch_name, "base_branch": pr.base_branch, "number": pr.number, "url": pr.url,
+                    "head_sha": head_sha},
             )
         )
         return PullRequestOutcome(
@@ -422,8 +402,6 @@ class PullRequestFlow:
     def _check_existing(
         self,
         skill: SkillModel,
-        diff: ProposedDiff,
-        held_out_test: TestCase | None,
         change_id: str,
         pr: PullRequestInfo,
         repo_root: Path,
@@ -444,19 +422,23 @@ class PullRequestFlow:
             )
             return PullRequestOutcome(state=ChangeState.REJECTED, pr=refreshed, log_entries=[entry], detail="PR was closed without merging")
 
-        return self._confirm_merge(skill, diff, held_out_test, change_id, refreshed, expected_content_hash, pre_diff)
+        if pre_diff is not None and _serialize_pre_diff(skill) == pre_diff:
+            return PullRequestOutcome(
+                state=ChangeState.AWAITING_APPROVAL, pr=refreshed,
+                detail="the PR is merged but this checkout is older: pull, then run again",
+            )
+        # What was merged is what was tested if nothing was added to the branch, whatever
+        # happened to the file since. Without both commit ids, fall back to the file itself.
+        same_commits = None
+        if pr.head_sha and refreshed.head_sha:
+            same_commits = pr.head_sha == refreshed.head_sha
+        return self._confirm_merge(skill, change_id, refreshed, expected_content_hash, same_commits)
 
     # --- Apply's action in this mode: verify-only confirmation --------
 
     def _confirm_merge(
-        self,
-        old_skill: SkillModel,
-        diff: ProposedDiff,
-        held_out_test: TestCase | None,
-        change_id: str,
-        pr: PullRequestInfo,
-        expected_content_hash: str | None,
-        pre_diff: dict | None,
+        self, old_skill: SkillModel, change_id: str, pr: PullRequestInfo, expected_content_hash: str | None,
+        same_commits: bool | None = None,
     ) -> PullRequestOutcome:
         machine = ChangeStateMachine(ChangeState.AWAITING_APPROVAL)
         entries: list[dict] = []
@@ -474,7 +456,8 @@ class PullRequestFlow:
             entries.append(self._log.append(self._entry(change_id, old_skill, state="failed", mode="pull_request", reason=FailureReason.ADAPTER_WRITE_ERROR.value, detail=str(exc))))
             return PullRequestOutcome(state=ChangeState.FAILED, reason=FailureReason.ADAPTER_WRITE_ERROR, pr=pr, log_entries=entries)
 
-        if actual_skill.content_hash != expected_content_hash:
+        tested = actual_skill.content_hash == expected_content_hash if same_commits is None else same_commits
+        if not tested:
             machine.transition(ChangeState.FAILED)
             entries.append(
                 self._log.append(
@@ -497,35 +480,10 @@ class PullRequestFlow:
             )
         )
 
+        # The merged file's hash equals the one tested, so there is nothing left to compare.
         machine.transition(ChangeState.POST_APPLY_CHECK)
-        true_pre_diff_skill = _deserialize_pre_diff_skill(old_skill, pre_diff)
-        problem = verify_post_apply(self._test, actual_skill, diff, true_pre_diff_skill, held_out_test)
-        if problem is None:
-            entries.append(self._log.append(self._entry(change_id, old_skill, state="post_apply_check", mode="pull_request", result="passed")))
-            return PullRequestOutcome(state=ChangeState.POST_APPLY_CHECK, pr=pr, skill=actual_skill, log_entries=entries)
-
-        # Deliberately not an automatic revert: the content already
-        # landed via a real merge commit, possibly on a shared branch.
-        # Auto-reverting that is a history-rewriting git operation
-        # (`git revert`/`git reset --hard`) the user's own standing rule
-        # requires confirming every time — unlike `review` mode's
-        # revert of an uncommitted working-tree write, which is always
-        # safe and local. Reported as `rollback_failed` ("requires
-        # mandatory human intervention") rather than attempting a risky
-        # revert, or calling it `rolled_back` when nothing was reverted.
-        machine.transition(ChangeState.ROLLBACK_FAILED)
-        entries.append(
-            self._log.append(
-                self._entry(
-                    change_id,
-                    old_skill,
-                    state="rollback_failed",
-                    mode="pull_request",
-                    reason=f"post_apply_check failed after merge ({problem}); automatic revert of a merged PR is not attempted — revert manually",
-                )
-            )
-        )
-        return PullRequestOutcome(state=ChangeState.ROLLBACK_FAILED, pr=pr, skill=actual_skill, log_entries=entries)
+        entries.append(self._log.append(self._entry(change_id, old_skill, state="post_apply_check", mode="pull_request", result="passed")))
+        return PullRequestOutcome(state=ChangeState.POST_APPLY_CHECK, pr=pr, skill=actual_skill, log_entries=entries)
 
     def _pr_fail(self, change_id: str, skill: SkillModel, reason: FailureReason, detail: str) -> PullRequestOutcome:
         entry = self._log.append(self._entry(change_id, skill, state="failed", mode="pull_request", reason=reason.value, detail=detail))

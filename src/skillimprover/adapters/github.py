@@ -20,13 +20,14 @@ git credentials itself").
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from pathlib import Path
 
 from skillimprover import git_utils
 from skillimprover.adapters import FormatAdapter
 from skillimprover.adapters.skill_md import SkillMdAdapter
-from skillimprover.models import ProposedDiff, SkillModel, SourceInfo
+from skillimprover.models import ProposedDiff, SkillModel
 
 
 class DirtyWorkingTreeError(Exception):
@@ -52,7 +53,7 @@ class GithubAdapter(FormatAdapter):
         repo_root = git_utils.find_repo_root(path)
         self._check_preconditions(repo_root, path)
         skill = self._inner.read(path)
-        skill.source = SourceInfo(kind="git_repo", path=skill.source.path, repo_root=repo_root)
+        skill.source = dataclasses.replace(skill.source, kind="git_repo", repo_root=repo_root)  # keeps the markers
         return skill
 
     def write(self, skill: SkillModel, diff: ProposedDiff) -> None:
