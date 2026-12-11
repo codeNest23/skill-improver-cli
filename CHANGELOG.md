@@ -9,6 +9,8 @@
   header is left as written. Description changes are never applied without a person.
 
 ### Changed
+- The check after writing rolls an edit back only if it is worse by more than a small margin in both judging orders.
+  Before, a difference such as 0.95 against 0.93 undid an approved edit.
 - Scoring: eight test tasks instead of four to six, each judged in both orders, reported as wins, losses and ties.
   An improvement is claimed only if a sign test says it is unlikely to be chance. This roughly doubles the model
   calls per edit.

@@ -73,14 +73,14 @@ def verify_post_apply(
     description_only = diff.new_description is not None and not diff.new_text_by_section
     if held_out_test is not None and not description_only:
         try:
-            old_score, new_score = test.rerun_one(old_skill, written_skill, held_out_test)
+            old_score, new_score, outcome = test.rerun_one(old_skill, written_skill, held_out_test)
         except BudgetExceededError as exc:
             return f"held-out re-run could not complete: run budget exhausted ({exc})"
         except GatewayError as exc:
             return f"held-out re-run could not complete: gateway error ({exc})"
         except Exception as exc:  # noqa: BLE001 — the file is already written; an unknown failure must revert it
             return f"held-out re-run could not complete: {type(exc).__name__}: {exc}"
-        if new_score < old_score:
+        if outcome < 0:  # worse by more than the margin, in both orders: not judge noise
             return f"held-out re-run against the real artifact scored worse (old={old_score:.2f}, new={new_score:.2f})"
     return None
 

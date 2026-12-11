@@ -193,14 +193,14 @@ class TestStage:
             tests_confirmed=bool(visible + held_out) and all(t.confirmed_by_user for t in visible + held_out),
         )
 
-    def rerun_one(self, old_skill: SkillModel, new_skill: SkillModel, test: TestCase) -> tuple[float, float]:
+    def rerun_one(self, old_skill: SkillModel, new_skill: SkillModel, test: TestCase) -> tuple[float, float, int]:
         """plan.md §5 stage 8.5: "One held-out test re-run (same
         judge-call shape as stage 6)" — run against the real,
         re-ingested on-disk artifact (`new_skill`), not a scratch copy.
         Public (unlike `_run_pairwise`) because Apply, not just this
         stage, needs it."""
         [result] = self._run_pairwise(old_skill, new_skill, [test])
-        return result.old_score, result.new_score
+        return result.old_score, result.new_score, result.outcome
 
     def _run_pairwise(self, old_skill: SkillModel, new_skill: SkillModel, tests: list[TestCase]) -> list["_JudgedPair"]:
         results = []

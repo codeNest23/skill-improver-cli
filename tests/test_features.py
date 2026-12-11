@@ -323,3 +323,14 @@ def test_a_hash_inside_a_word_is_not_a_comment(tmp_path):
     skill, diff = describe(tmp_path, "Helps with C# and F# code.", header="---\nname: demo\ndescription: Helps with C# code\n---\n")
     SkillMdAdapter().write(skill, diff)
     assert SkillMdAdapter().read(tmp_path / "demo").description == "Helps with C# and F# code."
+
+
+@pytest.mark.parametrize("old, new, expected", [
+    (0.95, 0.93, ChangeState.POST_APPLY_CHECK),  # seen live: judge noise, not a regression
+    (0.95, 0.40, ChangeState.ROLLED_BACK),
+])
+def test_the_final_check_uses_the_same_margin_as_the_scoring(repo, old, new, expected):
+    gateway = judged(lambda response, position: new if response == "new" else old)
+    skill = read(repo)
+    outcome = apply(repo, skill, propose(skill, "steps", "## Steps\nUse the new tool.\n"), TestCase("1", "t"), gateway)
+    assert outcome.state is expected
