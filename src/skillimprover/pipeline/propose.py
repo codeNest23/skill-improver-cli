@@ -30,6 +30,7 @@ _PROPOSE_SCHEMA = {
     "properties": {
         "touched_sections": {"type": "array", "items": {"type": "string"}},
         "new_text_by_section": {"type": "object", "additionalProperties": {"type": "string"}},
+        "new_description": {"type": ["string", "null"]},
         "reason": {"type": "string"},
         "evidence_ids": {"type": "array", "items": {"type": "integer"}},
         "risk_level": {"type": "string", "enum": [r.value for r in RiskLevel]},
@@ -113,6 +114,9 @@ class ProposeStage:
             f"Finding detail: {finding.detail}\n"
             f"Cited section(s):\n{cited_sections}\n\n"
             f"Name sections by these ids exactly: {', '.join(sorted(skill.section_ids()))}\n\n"
+            f"Current description: {skill.description}\n"
+            "Set new_description (one line) only if the finding is about the description or when the skill "
+            "should be used; otherwise leave it out and edit sections.\n\n"
             f"Evidence:\n{evidence_lines}\n\n"
             f"Existing confirmed behavior not to break:\n{visible_test_lines}\n\n"
             f"MemoryContext.rejected_patterns:\n{prior_rejections}\n"
@@ -137,6 +141,8 @@ class ProposeStage:
             if section_id is None or not isinstance(text, str):
                 continue
             old = by_id[section_id].text
+            if text.rstrip("\n") == old.rstrip("\n"):
+                continue  # echoed back: not a change
             # Smaller models send the body without its heading; that must not delete the heading.
             keeps_structure = change not in (ChangeType.DELETION, ChangeType.STRUCTURAL)
             if by_id[section_id].heading and keeps_structure and text.strip() and not text.lstrip().startswith("#"):
@@ -148,7 +154,15 @@ class ProposeStage:
         if finding.category is FindingCategory.FEEDBACK:
             change_type = ChangeType.FEEDBACK_DERIVED  # set by provenance, never by the writer's own claim (§7)
 
+        description = response.get("new_description")
+        description = " ".join(description.split()) if isinstance(description, str) else ""
+        if skill.format != "skill_md" or not 0 < len(description) <= 1024 or description == " ".join(skill.description.split()):
+            description = None
+
         hunk, leaked_line_count = self._build_hunk(skill, new_text_by_section, touched_sections)
+        if description is not None:
+            header = f"--- SKILL.md\n+++ SKILL.md\n@@ frontmatter @@\n-description: {' '.join(skill.description.split())}\n"
+            hunk = f"{header}+description: {description}\n{hunk}"
         # Test coverage is measured on what actually changed, not on what the writer says.
         changed = [sid for sid, text in new_text_by_section.items() if text != by_id[sid].text]
         undeclared = [sid for sid in changed if sid not in touched_sections]
@@ -161,8 +175,11 @@ class ProposeStage:
         ceiling = self._max_diff_lines_structural if change_type is ChangeType.STRUCTURAL else self._max_diff_lines
         exceeds_size_guard = self._diff_line_count(hunk) > ceiling
 
-        old_body = "\n".join(s.text for s in skill.body_sections)
-        new_body = "\n".join(new_text_by_section.get(s.id, s.text) for s in skill.body_sections)
+        old_body = "\n".join([skill.description, *(s.text for s in skill.body_sections)])
+        new_body = "\n".join([
+            skill.description if description is None else description,
+            *(new_text_by_section.get(s.id, s.text) for s in skill.body_sections),
+        ])
         flags = risky_additions(old_body, new_body)
         source_check = None
         if self._page_reader is not None and evidence_ids and hunk:
@@ -178,7 +195,9 @@ class ProposeStage:
         return ProposedDiff(
             risk_flags=tuple(flags),
             source_check=source_check,
-            version_only=only_versions_changed(old_body, new_body, [lib.name for lib in skill.dependencies.libraries]),
+            new_description=description,
+            version_only=description is None
+            and only_versions_changed(old_body, new_body, [lib.name for lib in skill.dependencies.libraries]),
             sources=tuple((evidence[i].url, evidence[i].claim) for i in evidence_ids),
             finding=finding,
             hunk=hunk,

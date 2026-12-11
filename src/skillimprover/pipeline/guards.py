@@ -147,6 +147,8 @@ def auto_apply_blockers(
     if diff.unsupported:
         blockers.append("no evidence is linked")
     blockers.extend(diff.risk_flags)
+    if diff.new_description is not None:
+        blockers.append("changes the description, which decides when the skill is used")
     if diff.source_check == "unreadable":
         blockers.append("no cited page could be opened to check the change against")
     # Any sentence in a skill can be an instruction, so no list of bad ones is enough.
@@ -166,7 +168,7 @@ def auto_apply_blockers(
         blockers.append("tests were generated and never confirmed by a person")
     if result.advisory_only:
         blockers.append("subjective skill: judge scores are advisory only")
-    if result.new_score < result.old_score or result.held_out_pass is False:
+    if result.new_score < result.old_score or result.held_out_pass is False or result.verdict == "worse":
         blockers.append("the change tested worse than the current text")
     if result.regression_vs_history:
         blockers.append("scores below the best historical baseline")

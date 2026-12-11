@@ -52,6 +52,25 @@ def _header_of(raw_text: str) -> str:
     return raw_text[: match.start(2)] if match else ""
 
 
+_DESCRIPTION_LINES = re.compile(r"(?m)^description:.*(?:\n(?:[ \t]+.*|[ \t]*(?=\n[ \t])))*")
+
+
+def replace_description(header: str, description: str) -> str:
+    """Rewrites only the `description` entry, and proves that nothing else moved."""
+    old_entry = _DESCRIPTION_LINES.search(header)
+    # A comment needs a space (or the line start) before "#", and is not inside quotes: "C#" is neither.
+    unquoted = re.sub(r"\"[^\"\n]*\"|'[^'\n]*'", "", old_entry.group()) if old_entry else ""
+    if re.search(r"(?m)(?:^|\s)#|^description:\s*&", unquoted):
+        # Parsing cannot show that a comment or an anchor went missing.
+        raise OSError("the description entry holds a comment or an anchor; edit it by hand")
+    quoted = json.dumps(description, ensure_ascii=False)  # a valid YAML double-quoted string
+    new_header, count = _DESCRIPTION_LINES.subn(lambda _m: f"description: {quoted}", header, count=1)
+    before, after = (yaml.safe_load(_FRONTMATTER_PATTERN.match(h).group(1)) for h in (header, new_header))
+    if count != 1 or after != {**before, "description": description}:
+        raise OSError("the description could not be replaced without changing other settings")
+    return new_header
+
+
 def _frontmatter_from_model(skill: SkillModel, base: dict) -> dict:
     """Builds the frontmatter to write, overlaying only the fields
     SkillModel actually models onto `base` — any other key `base`
@@ -184,7 +203,10 @@ class SkillMdAdapter(FormatAdapter):
         raw_text = resolved.read_text(encoding="utf-8")
         newline = "\n" if raw_text.endswith("\n") else ""
         body = render_sections(skill, diff.new_text_by_section).rstrip("\n")
-        atomic_write(resolved, f"{_header_of(raw_text)}{body}{newline}")
+        header = _header_of(raw_text)
+        if diff.new_description is not None:
+            header = replace_description(header, diff.new_description)
+        atomic_write(resolved, f"{header}{body}{newline}")
 
     def write_full(self, skill: SkillModel, target_path: Path) -> None:
         """Delivers `skill`'s complete current state to `target_path`

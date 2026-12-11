@@ -1,0 +1,1 @@
+You write 8 realistic test scenarios for a Claude skill — each one a short, concrete task a real user might give it. Make them differ from each other: ordinary uses, edge cases, and at least one where a careless answer goes wrong. For each, name which section id of the skill it most exercises, if any. You must finish by calling the 'record_result' tool.

@@ -114,19 +114,22 @@ class ApplyRunner:
                     return result, settled
                 self._record_run(result)
                 handled: list[ChangeOutcome] = list(settled)
-                written = False  # an uncommitted edit blocks every later one to the same file
+                original = result.skill
+                written = None  # the hash this run has left the file at
                 for proposal, research in zip(result.proposals, result.research_results):
                     if proposal is None or proposal.diff.shape() in self._just_closed:
                         continue  # a reviewer just said no to this one
-                    if written:
-                        handled.append(ChangeOutcome(
-                            result.skill, proposal.diff, proposal.test_result, ChangeState.AWAITING_APPROVAL.value,
-                            detail="not asked yet: commit the change just applied, then run apply again",
-                        ))
-                        continue
-                    handled.append(self._handle_one(result, proposal, research))
-                    written = (self._mode in ("review", "policy") and result.skill.source.kind != "git_repo"
-                               and handled[-1].state in _LIVE)
+                    if written is not None and self._overlaps(proposal.diff, original, result.skill):
+                        proposal = self._redo(result, research)  # written for text that has changed
+                        if proposal is None:
+                            continue
+                    handled.append(self._handle_one(result, proposal, research, written))
+                    outcome = handled[-1]
+                    # A cloned repository gets one branch per edit, each from the base: nothing to carry over.
+                    if (self._mode in ("review", "policy") and result.skill.source.kind != "git_repo"
+                            and outcome.state in _LIVE and outcome.apply_outcome and outcome.apply_outcome.skill):
+                        written = outcome.apply_outcome.skill.content_hash
+                        result.skill = self._audit_runner.ingest(path)
                 return result, handled
         except LockWaitTimeout as exc:
             return SkillAuditResult(path=path, error=str(exc)), []
@@ -156,6 +159,23 @@ class ApplyRunner:
             outcomes.append(outcome)
         return outcomes
 
+    @staticmethod
+    def _overlaps(diff, original: SkillModel, current: SkillModel) -> bool:
+        before = {s.id: s.text for s in original.body_sections}
+        now = {s.id: s.text for s in current.body_sections}
+        moved = any(now.get(sid) != before.get(sid) for sid in diff.new_text_by_section)
+        return moved or (diff.new_description is not None and original.description != current.description)
+
+    def _redo(self, result, research):
+        try:
+            outcome = self._audit_runner.repropose(result, research, "An earlier approved edit changed this text.")
+        except (GatewayError, BudgetExceededError) as exc:
+            self.errors.append(f"{result.path}: could not rewrite a later edit: {exc}")
+            return None
+        if outcome is None:
+            self.notes.append(f"{result.path}: already covered by an earlier edit: {research.finding.detail}")
+        return outcome
+
     def _record_run(self, result) -> None:
         if self._mode == "dry_run":
             return
@@ -172,7 +192,7 @@ class ApplyRunner:
                 if research.knowledge_reused:
                     self._journal.event(skill, "knowledge_reused", detail=research.finding.detail)
 
-    def _handle_one(self, result, outcome, research: ResearchResult) -> ChangeOutcome:
+    def _handle_one(self, result, outcome, research: ResearchResult, written: str | None = None) -> ChangeOutcome:
         skill, diff, test_result = result.skill, outcome.diff, outcome.test_result
         if self._mode == "dry_run":
             return ChangeOutcome(skill, diff, test_result, "dry_run_preview")
@@ -195,14 +215,15 @@ class ApplyRunner:
         if approval is None:
             return ChangeOutcome(skill, diff, test_result, ChangeState.AWAITING_APPROVAL.value, change_id,
                                  detail="no policy rule matched and nobody is there to ask")
-        self._memory.record_baseline(skill.skill_id, test_result.new_score, approval.at)
+        if test_result.tests_run:  # nothing ran, so there is no score to remember
+            self._memory.record_baseline(skill.skill_id, test_result.new_score, approval.at)
         if not approval.approved:
             self._memory.record_rejection(skill.skill_id, diff.shape(), approval.reason or "rejected via CLI", approval.at)
             return ChangeOutcome(skill, diff, test_result, ChangeState.REJECTED.value, change_id, approval.reason)
 
         self._memory.record_approval(skill.skill_id, diff.shape(), diff.reason, approval.at)
         held_out = outcome.held_out_tests[0] if self._smoke_test and outcome.held_out_tests else None
-        applied = self._apply.apply(skill, diff, approval, change_id, held_out)
+        applied = self._apply.apply(skill, diff, approval, change_id, held_out, written_by_us=written)
         handled = ChangeOutcome(skill, diff, test_result, applied.state.value, change_id, apply_outcome=applied)
         if applied.state is ChangeState.POST_APPLY_CHECK and self._deliverer:
             handled.state, handled.detail = self._deliverer.after_apply(change_id, applied.skill, skill)

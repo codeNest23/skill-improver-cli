@@ -3,10 +3,10 @@
 Ideas, roughly in order. Open an issue before starting a large one.
 
 ## Make the verdict more trustworthy
+- Repeat each judgement more than once per order: language-model judges change their verdict on identical input
+  ([study](https://arxiv.org/html/2606.13685v1)).
 - Check whole claims against the cited page, not only the terms an edit adds ([field test](docs/field-test-2026-12.md)).
 - Read the other files of a skill, not only their names.
-- Repeat each judgement, judge both orders, allow ties, and report wins and losses rather than a mean.
-  Language-model judges change their verdict on identical input often enough to matter ([study](https://arxiv.org/html/2606.13685v1)).
 - Accept an edit on fresh test tasks the writer never saw ([study](https://arxiv.org/abs/2610.09239)).
 - An A/A check that compares a skill with itself, to show how noisy your model is.
 - Test tasks you can commit and edit, with plain-code graders before the model judge.
@@ -22,6 +22,4 @@ Ideas, roughly in order. Open an issue before starting a large one.
 - Web research for providers without their own search, through a search service you choose.
 
 ## Known gaps
-- One edit per skill per run in review mode: commit it, then run `apply` again.
-- Only the body is edited. A finding about the description is answered in the body, not in the frontmatter.
 - The knowledge cache is keyed by library or topic, so evidence for one finding can be reused for another about the same subject.

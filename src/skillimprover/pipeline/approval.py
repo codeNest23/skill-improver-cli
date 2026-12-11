@@ -57,8 +57,16 @@ class CliApprovalPrompter(ApprovalPrompter):
             show("Warning: no evidence supports this change.")
         for flag in diff.risk_flags:
             show(f"Warning: this edit {flag}.")
-        if test_result.tests_run < 5:  # even 3 wins of 3 happens by chance one time in eight
-            show(f"Note: {test_result.tests_run} test task(s) is too few to show an improvement; read the diff.")
+        if diff.new_description is not None and not test_result.tests_run:
+            show("Not tested: a description decides when the skill is used, and running tasks cannot show that.")
+        else:
+            show(
+                f"tested on {test_result.tests_run} task(s): {test_result.wins} better, {test_result.losses} worse, "
+                f"{test_result.ties} same — " + {
+                    "better": "the new text did better by more than chance.",
+                    "worse": "the new text did WORSE by more than chance.",
+                }.get(test_result.verdict, "not enough to show an improvement; read the diff.")
+            )
         if test_result.regression_vs_history:
             show("Warning: this scores below the best result this skill has had (regression_vs_history).")
         show(f"risk_level={risk_level.value} change_type={diff.change_type.value}")

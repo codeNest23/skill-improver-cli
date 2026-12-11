@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from skillimprover import git_utils
+from skillimprover import git_utils, snapshots
 from skillimprover.adapters import FormatAdapter, render_sections
 from skillimprover.budget import BudgetExceededError
 from skillimprover.gateway import GatewayError
@@ -63,21 +63,24 @@ def verify_post_apply(
     if written_skill.ingest_status.value != "ok" and (old_skill.ingest_status.value == "ok" or new_warnings):
         return "re-parsed artifact is UNVERIFIED (malformed write-back)"
 
+    if diff.new_description is not None and written_skill.description != diff.new_description:
+        return "the written description does not match what Apply intended to write"
     # The whole body, not section by section: an edit that adds a heading changes the section ids.
     intended = render_sections(old_skill, diff.new_text_by_section)
     if render_sections(written_skill).strip("\n") != intended.strip("\n"):
         return "the written body does not match what Apply intended to write"
 
-    if held_out_test is not None:
+    description_only = diff.new_description is not None and not diff.new_text_by_section
+    if held_out_test is not None and not description_only:
         try:
-            old_score, new_score = test.rerun_one(old_skill, written_skill, held_out_test)
+            old_score, new_score, outcome = test.rerun_one(old_skill, written_skill, held_out_test)
         except BudgetExceededError as exc:
             return f"held-out re-run could not complete: run budget exhausted ({exc})"
         except GatewayError as exc:
             return f"held-out re-run could not complete: gateway error ({exc})"
         except Exception as exc:  # noqa: BLE001 — the file is already written; an unknown failure must revert it
             return f"held-out re-run could not complete: {type(exc).__name__}: {exc}"
-        if new_score < old_score:
+        if outcome < 0:  # worse by more than the margin, in both orders: not judge noise
             return f"held-out re-run against the real artifact scored worse (old={old_score:.2f}, new={new_score:.2f})"
     return None
 
@@ -104,7 +107,11 @@ class ApplyStage:
         approval: ApprovalDecision,
         change_id: str,
         held_out_test: TestCase | None,
+        *,
+        written_by_us: str | None = None,
     ) -> ApplyOutcome:
+        """`written_by_us` is the hash this run left the file at: uncommitted changes
+        are accepted only if they are exactly its own earlier edits."""
         machine = ChangeStateMachine(ChangeState.APPROVED)
         entries: list[dict] = []
 
@@ -118,7 +125,8 @@ class ApplyStage:
         if repo_root is None:
             return self._fail(machine, entries, change_id, skill, FailureReason.NOT_IN_GIT_REPO, "no git repo found — nothing to roll back to")
 
-        if not git_utils.is_working_tree_clean(repo_root, skill.source.file):
+        ours = written_by_us is not None and self._ingest.reread(skill).content_hash == written_by_us
+        if not ours and not git_utils.is_working_tree_clean(repo_root, skill.source.file):
             return self._fail(machine, entries, change_id, skill, FailureReason.DIRTY_WORKING_TREE, "uncommitted changes present")
 
         fresh_skill = self._ingest.ingest(skill.source.file)
@@ -144,11 +152,18 @@ class ApplyStage:
             except GitError as exc:
                 return self._fail(machine, entries, change_id, skill, FailureReason.ADAPTER_WRITE_ERROR, str(exc))
 
+        try:  # before anything is written: without a copy there is no safe way back, so stop here
+            snapshots.save(self._log.state_dir, change_id, skill.source.file)
+        except OSError as exc:
+            if base_branch is not None:
+                git_utils.checkout_branch(repo_root, base_branch)
+            return self._fail(machine, entries, change_id, skill, FailureReason.ADAPTER_WRITE_ERROR, f"could not keep a copy: {exc}")
+
         try:
             self._adapter.write(fresh_skill, diff)
             written_skill = self._ingest.reread(skill)
         except Exception as exc:  # noqa: BLE001 — whatever failed, the file goes back
-            git_utils.checkout_head(repo_root, skill.source.file)
+            snapshots.restore(self._log.state_dir, change_id, skill.source.file)
             if base_branch is not None:
                 git_utils.checkout_branch(repo_root, base_branch)
             entries.append(self._log.append(self._entry(change_id, skill, state="failed", reason=FailureReason.ADAPTER_WRITE_ERROR.value, detail=str(exc), actor=approval.actor)))
@@ -157,7 +172,8 @@ class ApplyStage:
         machine.transition(ChangeState.APPLIED)
         confirmation = self._log.append(
             self._entry(
-                change_id, skill, state="applied", apply_phase="confirmed", actor=approval.actor, version_after=written_skill.content_hash
+                change_id, skill, state="applied", apply_phase="confirmed", actor=approval.actor, version_after=written_skill.content_hash,
+                file_sha=snapshots.file_hash(skill.source.file),
             )
         )
         entries.append(confirmation)
@@ -165,7 +181,7 @@ class ApplyStage:
         try:
             outcome = self._post_apply_verify(machine, entries, change_id, skill, written_skill, diff, repo_root, held_out_test)
         except BaseException:  # Ctrl-C included: an unchecked edit must not stay behind
-            git_utils.checkout_head(repo_root, skill.source.file)
+            snapshots.restore(self._log.state_dir, change_id, skill.source.file)
             if base_branch is not None:
                 git_utils.checkout_branch(repo_root, base_branch)
             self._log.append(self._entry(change_id, skill, state="rolled_back", reason="interrupted before the check finished"))
@@ -175,7 +191,7 @@ class ApplyStage:
                 try:
                     git_utils.commit_paths(repo_root, [skill.source.file], f"skillimp: {diff.reason}")
                 except GitError as exc:  # a hook, or no identity: leave nothing staged and go back
-                    git_utils.checkout_head(repo_root, skill.source.file)
+                    git_utils.checkout_head(repo_root, skill.source.file)  # also unstages what the commit left
                     entries.append(self._log.append(self._entry(change_id, skill, state="rolled_back", reason=f"commit refused: {exc}")))
                     outcome = ApplyOutcome(state=ChangeState.ROLLED_BACK, reason=FailureReason.ADAPTER_WRITE_ERROR, log_entries=entries)
             if outcome.state is not ChangeState.ROLLBACK_FAILED:
@@ -192,8 +208,8 @@ class ApplyStage:
 
         entries.append(self._log.append(self._entry(change_id, old_skill, state="post_apply_check", result="failed", reason=problem)))
         try:
-            git_utils.checkout_head(repo_root, old_skill.source.file)
-        except GitError as exc:
+            snapshots.restore(self._log.state_dir, change_id, old_skill.source.file)
+        except (GitError, OSError) as exc:
             machine.transition(ChangeState.ROLLBACK_FAILED)
             entries.append(self._log.append(self._entry(change_id, old_skill, state="rollback_failed", reason=str(exc))))
             return ApplyOutcome(state=ChangeState.ROLLBACK_FAILED, log_entries=entries)
