@@ -13,6 +13,8 @@ plumbing commands, not a reason to add a dependency.
 
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -38,16 +40,31 @@ def find_repo_root(path: Path) -> Path | None:
     return None
 
 
+def leaves_its_repository(path: Path) -> bool:
+    """True if reaching `path` follows a link out of the repository that holds
+    the link, whether the link is the file or a folder on the way. A link from a
+    folder that is in no repository (personal skills) is fine."""
+    path = Path(path).absolute()
+    for part in (*reversed(path.parents), path):
+        if not part.is_symlink():
+            continue
+        holder = next((c for c in part.parents if (c / ".git").exists()), None)
+        # A dotfiles repository covering the whole home folder is not a project.
+        if holder is not None and holder.resolve() != Path.home().resolve() and holder.resolve() not in (part.resolve(), *part.resolve().parents):
+            return True
+    return False
+
+
 def is_working_tree_clean(repo_root: Path, path: Path) -> bool:
-    """True if `path` (relative to or inside `repo_root`) has no
-    uncommitted changes and isn't untracked. An untracked file has no
-    "prior commit" to roll back to, so it's treated the same as dirty."""
+    """True only if `path` is tracked and unchanged. An untracked or ignored
+    file has no commit to roll back to, and `git status` says nothing at all
+    about an ignored one."""
+    target = str(Path(path).resolve())
+    tracked = subprocess.run(["git", "ls-files", "--error-unmatch", "--", target], cwd=repo_root, capture_output=True)
+    if tracked.returncode != 0:
+        return False
     result = subprocess.run(
-        ["git", "status", "--porcelain", "--", str(path)],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
+        ["git", "status", "--porcelain", "--", target], cwd=repo_root, capture_output=True, text=True, check=True
     )
     return result.stdout.strip() == ""
 
@@ -58,7 +75,7 @@ def checkout_head(repo_root: Path, path: Path) -> None:
     prior git commit"). Raises GitError if the restore itself fails
     (plan.md §6's `rollback_failed`), never retries silently."""
     result = subprocess.run(
-        ["git", "checkout", "HEAD", "--", str(path)],
+        ["git", "checkout", "HEAD", "--", str(Path(path).resolve())],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -86,17 +103,18 @@ def create_branch(repo_root: Path, branch_name: str) -> None:
         raise GitError(f"git checkout -b {branch_name} failed: {result.stderr.strip()}")
 
 
-def commit_all(repo_root: Path, message: str) -> None:
-    add_result = subprocess.run(["git", "add", "-A"], cwd=repo_root, capture_output=True, text=True)
-    if add_result.returncode != 0:
-        raise GitError(f"git add -A failed: {add_result.stderr.strip()}")
-    # Lock files are held while this runs; once merged, one would block its skill forever.
-    subprocess.run(
-        ["git", "reset", "-q", "--", ":(glob)**/.skillimprover/**/*.lock"], cwd=repo_root, capture_output=True, text=True
-    )
-    commit_result = subprocess.run(["git", "commit", "-q", "-m", message], cwd=repo_root, capture_output=True, text=True)
-    if commit_result.returncode != 0:
-        raise GitError(f"git commit failed: {commit_result.stderr.strip()}")
+def commit_paths(repo_root: Path, paths: list[Path], message: str) -> None:
+    """Commits exactly `paths`. Never `git add -A`: the user's other work must
+    not end up on a branch this tool pushes."""
+    targets = [str(Path(p).resolve()) for p in paths]
+    for command in (["git", "add", "--", *targets], ["git", "commit", "-q", "-m", message, "--", *targets]):
+        result = subprocess.run(command, cwd=repo_root, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise GitError(f"git {command[1]} failed: {(result.stderr or result.stdout).strip()}")
+
+
+def branch_slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:60] or "skill"
 
 
 def commit_one_file(repo_root: Path, path: Path, message: str) -> bool:
@@ -115,9 +133,12 @@ def push_branch_best_effort(repo_root: Path, branch_name: str) -> bool:
     real, expected outcome for a local-only repo, not a hard failure —
     returns False rather than raising, so a caller can report it as a
     manual next step instead of aborting the whole delivery."""
-    result = subprocess.run(
-        ["git", "push", "-u", "origin", branch_name], cwd=repo_root, capture_output=True, text=True, timeout=30
-    )
+    try:
+        result = subprocess.run(
+            ["git", "push", "-u", "origin", branch_name], cwd=repo_root, capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     return result.returncode == 0
 
 
@@ -137,6 +158,15 @@ def current_branch(repo_root: Path) -> str:
     result = subprocess.run(
         ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=True
     )
+    return result.stdout.strip()
+
+
+def current_position(repo_root: Path) -> str:
+    """What to check out to get back here: the branch, or the commit if detached."""
+    branch = current_branch(repo_root)
+    if branch != "HEAD":
+        return branch
+    result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=True)
     return result.stdout.strip()
 
 
@@ -169,4 +199,7 @@ def current_user_identity() -> str:
         pass
     import getpass
 
-    return getpass.getuser()
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):  # a container user with no entry in the password file
+        return f"uid:{os.getuid()}"

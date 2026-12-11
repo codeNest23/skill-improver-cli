@@ -5,14 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 from pathlib import Path
 
 import yaml
 
-from skillimprover.adapters import FormatAdapter, parse_markdown_sections, render_sections
+from skillimprover.adapters import FormatAdapter, atomic_write, is_safe_name, parse_markdown_sections, render_sections
 from skillimprover.models import (
     AssetRef,
     Dependencies,
@@ -44,6 +43,13 @@ def _split_frontmatter(raw_text: str) -> tuple[dict, str, list[str]]:
     if not isinstance(frontmatter, dict):
         return {}, body_text, ["frontmatter did not parse to a mapping"]
     return frontmatter, body_text, warnings
+
+
+def _header_of(raw_text: str) -> str:
+    """The frontmatter block exactly as written. An edit only ever changes the
+    body, so comments, quoting and unknown keys are carried over untouched."""
+    match = _FRONTMATTER_PATTERN.match(raw_text)
+    return raw_text[: match.start(2)] if match else ""
 
 
 def _frontmatter_from_model(skill: SkillModel, base: dict) -> dict:
@@ -100,12 +106,14 @@ def _parse_dependencies(raw: object) -> Dependencies:
 
 def _list_assets(skill_dir: Path) -> list[AssetRef]:
     assets: list[AssetRef] = []
+    root = skill_dir.resolve()
     for dir_name in _ASSET_DIR_NAMES:
         asset_dir = skill_dir / dir_name
         if not asset_dir.is_dir():
             continue
         for file_path in sorted(asset_dir.rglob("*")):
-            if file_path.is_file():
+            # A link pointing outside the folder would put that file into every package and upload.
+            if file_path.is_file() and root in file_path.resolve().parents:
                 assets.append(
                     AssetRef(
                         path=file_path.relative_to(skill_dir),
@@ -133,8 +141,11 @@ class SkillMdAdapter(FormatAdapter):
         raw_text = resolved.read_text(encoding="utf-8")
         frontmatter, body_text, warnings = _split_frontmatter(raw_text)
 
-        name = frontmatter.get("name")
-        if not name:
+        name = str(frontmatter.get("name") or "")
+        if name and not is_safe_name(name):
+            warnings.append(f"frontmatter 'name' {name!r} is not usable as a file name; using the folder name")
+            name = skill_dir.name
+        elif not name:
             warnings.append("frontmatter is missing required field 'name'")
             name = skill_dir.name
 
@@ -142,6 +153,7 @@ class SkillMdAdapter(FormatAdapter):
         if not description:
             warnings.append("frontmatter is missing required field 'description'")
             description = ""
+        description = str(description)
 
         allowed_tools_raw = frontmatter.get("allowed-tools", "")
         tools_allowed = allowed_tools_raw.split() if isinstance(allowed_tools_raw, str) else []
@@ -169,12 +181,10 @@ class SkillMdAdapter(FormatAdapter):
 
     def write(self, skill: SkillModel, diff: ProposedDiff) -> None:
         resolved = skill.source.path
-        current_raw = resolved.read_text(encoding="utf-8")
-        current_frontmatter, _current_body, _warnings = _split_frontmatter(current_raw)
-
-        new_frontmatter = _frontmatter_from_model(skill, base=current_frontmatter)
-        new_body = render_sections(skill, diff.new_text_by_section)
-        self._atomic_write(resolved, f"---\n{yaml.safe_dump(new_frontmatter, sort_keys=False)}---\n{new_body}\n")
+        raw_text = resolved.read_text(encoding="utf-8")
+        newline = "\n" if raw_text.endswith("\n") else ""
+        body = render_sections(skill, diff.new_text_by_section).rstrip("\n")
+        atomic_write(resolved, f"{_header_of(raw_text)}{body}{newline}")
 
     def write_full(self, skill: SkillModel, target_path: Path) -> None:
         """Delivers `skill`'s complete current state to `target_path`
@@ -192,24 +202,17 @@ class SkillMdAdapter(FormatAdapter):
         resolved.parent.mkdir(parents=True, exist_ok=True)
         source = skill.source.path
         carried = source.name == "SKILL.md" and source.is_file()
-        base = _split_frontmatter(source.read_text(encoding="utf-8"))[0] if carried else {}
-        new_frontmatter = _frontmatter_from_model(skill, base=base)
+        header = _header_of(source.read_text(encoding="utf-8")) if carried else ""
+        if not header:
+            built = yaml.safe_dump(_frontmatter_from_model(skill, base={}), sort_keys=False, allow_unicode=True)
+            header = f"---\n{built}---\n"
         new_body = render_sections(skill)
         if carried and source.parent.resolve() != resolved.parent.resolve():
             for asset in skill.assets:
                 destination = resolved.parent / asset.path
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source.parent / asset.path, destination)
-        self._atomic_write(resolved, f"---\n{yaml.safe_dump(new_frontmatter, sort_keys=False)}---\n{new_body}\n")
-
-    @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
-        """Write to a temp file in the same directory, then atomically
-        rename over the real path — plan.md §5 stage 8: "nothing
-        partially written (write to temp file + atomic rename)"."""
-        temp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-        temp_path.write_text(content, encoding="utf-8")
-        os.replace(temp_path, path)
+        atomic_write(resolved, f"{header}{new_body.rstrip(chr(10))}\n")
 
     @staticmethod
     def _resolve_skill_md_path(path: Path) -> Path:
@@ -222,5 +225,5 @@ class SkillMdAdapter(FormatAdapter):
         body alone — see plan.md §4's M1 fix: a body-only hash would let
         a frontmatter-only change race undetected once Apply (P4) uses
         this for its CAS check."""
-        canonical = json.dumps({"frontmatter": frontmatter, "body": body_text}, sort_keys=True)
+        canonical = json.dumps({"frontmatter": frontmatter, "body": body_text}, sort_keys=True, default=str)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

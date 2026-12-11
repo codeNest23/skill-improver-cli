@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from skillimprover import prompts
 from skillimprover.gateway import ModelGateway
 from skillimprover.models import Evidence, Finding, VersionRecommendation
+from skillimprover.urls import is_web_url
 
 _HIGH_SEVERITY = {"critical", "high"}
 _ADVISORY_GRADE_TIERS = {"security_advisories", "official_docs"}  # plan.md §7 rule 1: "a CVE/advisory, not a blog"
@@ -88,6 +89,8 @@ class VersionIntelligenceStage:
         self._today = today
 
     def recommend(self, dependency_name: str, current_version: str | None, finding: Finding) -> VersionRecommendation:
+        if not self._gateway.supports_web_search:
+            return VersionRecommendation(chosen="unverified", rationale="this model provider has no web search", evidence_ids=[])
         response = self._gateway.complete_structured(
             model=self._model,
             system=_SYSTEM_PROMPT,
@@ -120,7 +123,7 @@ class VersionIntelligenceStage:
                 source_published_at=raw.get("source_published_at"),
             )
             for raw in raw_list
-            if isinstance(raw, dict) and raw.get("url") and raw.get("claim")
+            if isinstance(raw, dict) and is_web_url(raw.get("url")) and raw.get("claim")
         ]
 
     def _decide(self, response: dict, evidence: list[Evidence]) -> VersionRecommendation:

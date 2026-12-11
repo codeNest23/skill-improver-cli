@@ -60,10 +60,10 @@ class GithubAdapter(FormatAdapter):
         # Re-checked, not reused from read() — "time may have passed since the read" (plan.md §4).
         self._check_preconditions(repo_root, skill.source.path)
 
-        branch_name = f"skillimp/{skill.name}-{uuid.uuid4().hex[:8]}"
+        branch_name = f"skillimp/{git_utils.branch_slug(skill.name)}-{uuid.uuid4().hex[:8]}"
         git_utils.create_branch(repo_root, branch_name)
         self._inner.write(skill, diff)
-        git_utils.commit_all(repo_root, message=f"skillimp: {diff.reason}")
+        git_utils.commit_paths(repo_root, [skill.source.path], message=f"skillimp: {diff.reason}")
 
     def push_best_effort(self, skill: SkillModel, branch_name: str) -> bool:
         """Exposed separately from `write()` — pushing needs the branch

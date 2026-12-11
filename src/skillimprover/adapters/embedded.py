@@ -26,11 +26,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 
-from skillimprover.adapters import FormatAdapter, parse_markdown_sections, render_sections
+from skillimprover.adapters import FormatAdapter, atomic_write, parse_markdown_sections, render_sections
 from skillimprover.models import IngestStatus, ProposedDiff, SkillModel, SourceInfo
 
 _MARKER_START = re.compile(r"<!--\s*skillimp:([A-Za-z0-9_-]+):start\s*-->")
@@ -102,7 +101,7 @@ class EmbeddedAdapter(FormatAdapter):
 
         new_body = render_sections(skill, diff.new_text_by_section)
         new_text = f"{full_text[:start_match.end()]}\n{new_body}\n{full_text[end_match.start():]}"
-        self._atomic_write(path, new_text)
+        atomic_write(path, new_text)
 
     @classmethod
     def outside_hash(cls, path: Path) -> str:
@@ -152,9 +151,3 @@ class EmbeddedAdapter(FormatAdapter):
         outside_hash = hashlib.sha256(outside_text.encode("utf-8")).hexdigest()
         canonical = json.dumps({"body": body_text, "outside_hash": outside_hash}, sort_keys=True)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-    @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
-        temp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-        temp_path.write_text(content, encoding="utf-8")
-        os.replace(temp_path, path)

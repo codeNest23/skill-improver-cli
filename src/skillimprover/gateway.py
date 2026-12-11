@@ -6,6 +6,8 @@ import random
 import time
 from abc import ABC, abstractmethod
 
+from skillimprover import schema as json_schema_check
+
 
 # plan.md §10 layer 1: skill text and anything web_search returns are data.
 UNTRUSTED_DATA_RULE = (
@@ -25,6 +27,9 @@ class ModelGateway(ABC):
     """Abstraction every pipeline stage calls through, never a concrete
     SDK client directly (dependency inversion) — lets tests inject a
     deterministic fake instead of hitting a real, paid API."""
+
+    # False for a provider that cannot search: stages must then not ask it for sources.
+    supports_web_search: bool = True
 
     @abstractmethod
     def complete_structured(
@@ -118,7 +123,7 @@ class AnthropicGateway(ModelGateway):
         messages = [{"role": "user", "content": user}]
         result = self._call_with_retry(model=model, system=system, messages=messages, tools=tools, tool_choice=tool_choice)
         parsed = self._extract_tool_input(result)
-        if parsed is not None:
+        if parsed is not None and json_schema_check.problem(parsed, json_schema) is None:
             return parsed
 
         # One automatic re-prompt for a malformed/non-conforming response
@@ -126,25 +131,28 @@ class AnthropicGateway(ModelGateway):
         # covers a web-search run that ended in plain text or paused
         # without ever calling the result tool: the re-prompt still asks
         # for a final, schema-conforming call.
-        messages.append({"role": "assistant", "content": result.content})
-        messages.append(
-            {
-                "role": "user",
-                "content": (
-                    f"Your previous response did not call the '{self._RESULT_TOOL_NAME}' tool "
-                    "with input matching the required schema. Call it correctly."
-                ),
-            }
+        complaint = (
+            f"Your previous response did not call the '{self._RESULT_TOOL_NAME}' tool "
+            "with input matching the required schema. Call it correctly."
         )
+        # A tool_use block must be answered by a tool_result, or the API rejects the turn.
+        answers = [
+            {"type": "tool_result", "tool_use_id": b.id, "is_error": True, "content": complaint}
+            for b in result.content if getattr(b, "type", None) == "tool_use"
+        ]
+        messages.append({"role": "assistant", "content": result.content})
+        messages.append({"role": "user", "content": answers or complaint})
         retry_result = self._call_with_retry(model=model, system=system, messages=messages, tools=tools, tool_choice=tool_choice)
         parsed = self._extract_tool_input(retry_result)
-        if parsed is not None:
+        if parsed is not None and json_schema_check.problem(parsed, json_schema) is None:
             return parsed
         raise GatewayError("model response did not conform to the requested schema after one re-prompt")
 
     def complete_text(self, *, model: str, system: str, user: str) -> str:
         messages = [{"role": "user", "content": user}]
         result = self._call_with_retry(model=model, system=system, messages=messages, tools=None, tool_choice=None)
+        if getattr(result, "stop_reason", None) == "max_tokens":
+            raise GatewayError("the reply was cut off at the output limit")
         return "".join(block.text for block in result.content if getattr(block, "type", None) == "text")
 
     def _extract_tool_input(self, result) -> dict | None:
@@ -158,7 +166,7 @@ class AnthropicGateway(ModelGateway):
     ):
         anthropic = self._anthropic
         last_error: Exception | None = None
-        kwargs = {"model": model, "max_tokens": 4096, "system": system, "messages": messages}
+        kwargs = {"model": model, "max_tokens": 8192, "system": system, "messages": messages}
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = tool_choice
@@ -184,7 +192,7 @@ class AnthropicGateway(ModelGateway):
         retry_after = getattr(getattr(exc, "response", None), "headers", {}).get("retry-after")
         if retry_after:
             try:
-                return float(retry_after)
+                return min(float(retry_after), self._max_backoff_seconds)
             except ValueError:
                 pass
         computed = min(self._base_backoff_seconds * (2**attempt), self._max_backoff_seconds)

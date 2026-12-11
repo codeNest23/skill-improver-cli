@@ -109,7 +109,9 @@ class ReleaseWatchStage:
         self._checker = checker
         self._watermarks = watermarks
 
-    def check(self, watched: list[str]) -> list[str]:
+    def check(self, watched: list[str], *, defer: bool = False) -> list[str]:
+        """With `defer`, nothing is remembered until `commit()`."""
+        self._seen: dict[str, str] = {}
         newly_released = []
         for dependency_name in watched:
             latest = self._checker.latest_release(dependency_name)
@@ -118,5 +120,11 @@ class ReleaseWatchStage:
             previous = self._watermarks.get(dependency_name)
             if previous != latest:
                 newly_released.append(dependency_name)
-            self._watermarks.set(dependency_name, latest)
+            self._seen[dependency_name] = latest
+        if not defer:
+            self.commit()
         return newly_released
+
+    def commit(self) -> None:
+        for dependency_name, version in self._seen.items():
+            self._watermarks.set(dependency_name, version)

@@ -11,11 +11,11 @@ import yaml
 from skillimprover import cli
 from skillimprover.cli_common import Session, add_command
 from skillimprover.git_utils import current_user_identity
-from skillimprover.pipeline.policy import drift, last_policy_change, policy_hash
+from skillimprover.pipeline.policy import PINNED, drift, last_policy_change, policy_hash
 
 
 def _show(config_data: dict) -> None:
-    print(yaml.safe_dump({k: config_data.get(k) for k in ("autonomy", "security")}, sort_keys=False))
+    print(yaml.safe_dump({k: config_data.get(k) for k in PINNED}, sort_keys=False))
 
 
 def _confirm_and_record(session: Session, log) -> int:
@@ -23,7 +23,7 @@ def _confirm_and_record(session: Session, log) -> int:
         print("approving a policy needs a person at a terminal")
         return 1
     _show(session.config.raw)
-    if input("Approve these autonomy and security settings? [y/N]: ").strip().lower() != "y":
+    if input("Approve these settings? [y/N]: ").strip().lower() != "y":
         print("not approved")
         return 1
     # Derived here, never taken from the config file (plan.md §6).

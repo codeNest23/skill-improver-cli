@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Model providers: Claude Code, Ollama, OpenAI, NVIDIA, AWS Bedrock, Azure, Gemini, Groq, OpenRouter and any
+  OpenAI-compatible endpoint (`--provider`, `--model`, `--base-url`).
+- `skillimp lint`: offline specification and broken-link checks.
+- Warnings when an edit adds a link or a shell command, and when there are too few tests to show an improvement.
+- Test suite, CI, license and contributor documents.
+
+### Fixed
+- Branch and pull request modes committed every uncommitted file in the repository (`git add -A`).
+- An ignored or untracked skill was treated as clean, then could not be rolled back.
+- A skill's `name` could place delivered files outside the project.
+- Linked files outside a skill folder were packaged and uploaded with it.
+- Writing a skill rewrote its frontmatter (comments, non-Latin text and extra dependency fields were lost),
+  replaced symlinks and dropped file permissions and final newlines.
+- `#` comments in code blocks were read as headings; a date in frontmatter crashed the run.
+- Good edits were rolled back because of added headings or trailing newlines; edits naming a section by its
+  heading were silently dropped.
+- Removing entries from the end of the audit log was not detected.
+- Lookalike domains passed the trusted-domain check.
+- Changing quality guards, testing, delivery or model settings did not require the policy to be approved again,
+  and a change that tested worse could be approved by policy.
+- Errors after a write, failed model calls (budget), unopened pull requests and failed release runs were not handled.
+- Terminal control characters from a model could hide part of a diff at approval time.
+- `audit`, `apply` and `triggers check-releases` exited 0 after errors.
+- A skill reached through a link into another repository could be read and edited; delivery could write through
+  links; a refused commit or a detached HEAD left the repository on the tool's branch.
+- An approval crashed in a container where git has no email and the user has no name.
+- After one applied edit, `apply` still asked about further edits to that file and then failed them.
+
+### Changed
+- An approved policy must be approved once more, because more settings are now pinned.
+
 ## 0.1.0 — unreleased
 
 - Project scaffold complete per plan.md §11: `pyproject.toml`,

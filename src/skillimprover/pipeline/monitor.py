@@ -92,6 +92,8 @@ class ModelAdvisoryChecker(AdvisoryChecker):
         self._max_search_uses = max_search_uses
 
     def check(self, dependency_name: str, version_constraint: str) -> list[Advisory]:
+        if not self._gateway.supports_web_search:
+            raise GatewayError("a security check needs a provider with web search")
         response = self._gateway.complete_structured(
             model=self._model,
             system=(

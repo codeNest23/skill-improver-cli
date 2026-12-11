@@ -13,7 +13,7 @@ import random
 from dataclasses import dataclass
 
 from skillimprover import prompts
-from skillimprover.gateway import ModelGateway
+from skillimprover.gateway import GatewayError, ModelGateway
 from skillimprover.models import ProposedDiff, SkillModel, TestCase, TestResult
 from skillimprover.pipeline.skills_api import HarnessError
 
@@ -115,7 +115,7 @@ class TestStage:
                 confirmed_by_user=False,
             )
             for i, raw in enumerate(response.get("tests", []))
-            if raw.get("input")
+            if isinstance(raw, dict) and raw.get("input")
         ]
 
     def split_held_out(self, tests: list[TestCase]) -> tuple[list[TestCase], list[TestCase]]:
@@ -137,6 +137,8 @@ class TestStage:
             return TestResult(0.0, 0.0, str(exc), False, 0.0, status="error")
 
     def _score(self, old_skill: SkillModel, diff: ProposedDiff, visible: list[TestCase], held_out: list[TestCase]) -> TestResult:
+        if not visible and not held_out:
+            return TestResult(0.0, 0.0, "no tests were generated, so nothing was compared", None, 0.0, status="error")
         new_skill = diff.apply_to(old_skill)
 
         visible_results = self._run_pairwise(old_skill, new_skill, visible)
@@ -160,6 +162,7 @@ class TestStage:
             held_out_pass=held_out_pass,
             coverage_of_touched_sections=coverage,
             samples=tuple(r.sample for r in visible_results),
+            tests_run=len(visible) + len(held_out),
             tests_confirmed=bool(visible + held_out) and all(t.confirmed_by_user for t in visible + held_out),
         )
 
@@ -204,8 +207,10 @@ class TestStage:
             ),
             json_schema=_JUDGE_SCHEMA,
         )
-        score_a = float(response.get("score_a", 0.0))
-        score_b = float(response.get("score_b", 0.0))
+        try:
+            score_a, score_b = (min(1.0, max(0.0, float(response[key]))) for key in ("score_a", "score_b"))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise GatewayError(f"the judge did not return two scores: {exc}") from exc
         old_score, new_score = (score_a, score_b) if old_is_a else (score_b, score_a)
         return _JudgedPair(old_score=old_score, new_score=new_score, notes=str(response.get("notes", "")))
 

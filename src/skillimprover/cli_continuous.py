@@ -142,7 +142,10 @@ def _run_monitor_tick(args: argparse.Namespace) -> int:
     advisories = None
     if config.triggers_security_watch:
         try:
-            advisories = ModelAdvisoryChecker(cli._build_gateway(config), model=config.writer_model)
+            gateway = cli._build_gateway(config)
+            if not gateway.supports_web_search:
+                raise SystemExit(f"{config.raw['llm']['provider']} has no web search")
+            advisories = ModelAdvisoryChecker(gateway, model=config.writer_model)
         except SystemExit as exc:
             print(f"warning: security watch skipped: {exc}")
 
@@ -279,6 +282,9 @@ class _TriggerRunner:
         else:
             finding = Finding(FindingCategory.DRIFT, detail, "low")
         config = self._session.config
+        if not self._gateway.supports_web_search:
+            print(f"error: revalidating {subject_key} needs a provider with web search (trigger kept)")
+            return False
         research = ResearchStage(
             self._gateway, model=config.writer_model, trusted_domains=config.research_trusted_domains,
             max_search_uses=config.research_max_sources_per_finding, knowledge=self._session.knowledge(),

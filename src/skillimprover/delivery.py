@@ -6,7 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from skillimprover import git_utils
-from skillimprover.adapters import FormatAdapter
+from skillimprover.adapters import FormatAdapter, is_safe_name
+from skillimprover.adapters.zip import ZipAdapter
 from skillimprover.models import DeliveryResult, DeliveryStatus, DeliveryTarget, InstallRecord, SkillModel
 from skillimprover.pipeline.deliver import (
     ClaudeAiDeliveryAdapter,
@@ -101,17 +102,21 @@ class Deliverer:
         def say(status: DeliveryStatus, message: str) -> DeliveryResult:
             return DeliveryResult(target, status, message=message)
 
+        if not is_safe_name(skill.name):
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"unsafe skill name {skill.name!r}")
         if target in _PACKAGE_ONLY and skill.format != "skill_md":
             return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{skill.format} skills cannot be installed as a package")
         if target not in _LOCAL:
             return None
         if skill.source.kind == "git_repo":
             return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, "the change is on a branch of the source repository")
-        if not skill.name or "/" in skill.name or skill.name.startswith("."):
-            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"unsafe skill name {skill.name!r}")
         directory = self.target_dir(skill, target)
         if directory.resolve() == skill.source.path.parent.resolve():
             return say(DeliveryStatus.DELIVERED, "already in place")
+        base = directory.parent
+        leaves_project = target is DeliveryTarget.CLAUDE_CODE_PROJECT and self._root.resolve() not in base.resolve().parents
+        if leaves_project or directory.is_symlink() or any(p.is_symlink() for p in directory.rglob("*")):
+            return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{directory} goes through a link; not writing through it")
         if (directory / "SKILL.md").exists() and self._installs.get(skill.name, target) is None:
             # Something this tool did not put there: overwriting it could lose work.
             return say(DeliveryStatus.MANUAL_ACTION_REQUIRED, f"{directory} already holds a skill skillimp did not install")
@@ -119,10 +124,11 @@ class Deliverer:
 
     def _adapter(self, target: DeliveryTarget):
         downloads = self._root / ".skillimprover" / "downloads"
+        packer = ZipAdapter(scratch_dir=self._root / ".skillimprover" / "scratch" / "zip")  # not relative to the cwd
         if target is DeliveryTarget.DOWNLOAD:
-            return DownloadDeliveryAdapter(downloads)
+            return DownloadDeliveryAdapter(downloads, packer)
         if target is DeliveryTarget.CLAUDE_AI:
-            return ClaudeAiDeliveryAdapter(downloads)
+            return ClaudeAiDeliveryAdapter(downloads, packer)
         if target is DeliveryTarget.PLAIN_TEXT:
             return PlainTextDeliveryAdapter(downloads)
         if target is DeliveryTarget.CLAUDE_CODE_PROJECT:

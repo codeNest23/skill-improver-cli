@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import tempfile
 from pathlib import Path
 
 
@@ -30,17 +31,25 @@ class SigningKeyStore:
 
     def load_or_create(self, project_root: Path) -> bytes:
         key_path = self._key_path(project_root)
-        if key_path.is_file():
-            return key_path.read_bytes()
-
-        key_path.parent.mkdir(parents=True, exist_ok=True)
-        key = secrets.token_bytes(32)
-        # Write then chmod, not the reverse — a key briefly world-readable
-        # during creation is still better than one that silently never
-        # became restricted because chmod ran before the write existed.
-        key_path.write_bytes(key)
-        os.chmod(key_path, 0o600)
+        if not key_path.is_file():
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temp_name = tempfile.mkstemp(dir=key_path.parent)  # mode 0600
+            try:
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(secrets.token_bytes(32))
+                os.link(temp_name, key_path)  # appears whole, and never replaces another run's key
+            except FileExistsError:
+                pass
+            finally:
+                os.unlink(temp_name)
+        key = key_path.read_bytes()
+        if len(key) != 32:  # signing with an empty key would let anyone forge entries
+            raise OSError(f"{key_path} is damaged; move it away to start a new audit log")
         return key
+
+    def anchor_path(self, project_root: Path) -> Path:
+        """Where the log's last hash is remembered, outside the project tree."""
+        return self._key_path(project_root).with_suffix(".tail")
 
     def _key_path(self, project_root: Path) -> Path:
         project_hash = hashlib.sha256(str(project_root.resolve()).encode("utf-8")).hexdigest()

@@ -261,6 +261,7 @@ class ProposedDiff:
     touched_sections_valid: bool = True  # the hunk's actual changed lines stayed within touched_sections ± slack
     exceeds_size_guard: bool = False  # hunk line count exceeds the ceiling for its change_type
     repeat_of: str | None = None  # plan.md §5 stage 5: set when this shape of change was rejected before
+    risk_flags: tuple = ()  # new links, shell pipes and the like, for the approver
 
     def apply_to(self, skill: "SkillModel") -> "SkillModel":
         """A scratch, in-memory copy of `skill` with `new_text_by_section`
@@ -335,6 +336,7 @@ class TestResult:
     status: str = "ok"  # "error" mirrors plan.md's "TestResult.status = error" harness-failure outcome
     samples: tuple = ()  # (task, old output, new output) — shown side by side when scores are advisory
     advisory_only: bool = False  # plan.md §8: subjective skill or feedback finding
+    tests_run: int = 0
     regression_vs_history: bool = False  # worse than the best score this skill has had
     tests_confirmed: bool = False  # a person confirmed the tests these scores came from
 

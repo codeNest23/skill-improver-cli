@@ -40,10 +40,13 @@ class AuditLog:
     chain. Nothing about *what* an entry means lives here — the caller
     assembles the entry's fields; this class only chains and signs them."""
 
-    def __init__(self, log_path: Path, hashtail_path: Path, signing_key: bytes):
+    def __init__(self, log_path: Path, hashtail_path: Path, signing_key: bytes, *, anchor_path: Path | None = None):
         self._log_path = log_path
         self._hashtail_path = hashtail_path
         self._signing_key = signing_key
+        # The hashtail is committed to git for people to compare; a clone gets it
+        # without the log. Missing entries are judged against this machine's copy.
+        self._anchor_path = anchor_path or hashtail_path
 
     def append(self, fields: dict) -> dict:
         # Reading the tail hash and appending must be one step, or two
@@ -65,7 +68,13 @@ class AuditLog:
             return [json.loads(line) for line in handle if line.strip()]
 
     def verify(self) -> LogVerifyResult:
-        entries = self.read_all()
+        try:
+            entries = self.read_all()
+        except ValueError:
+            return LogVerifyResult(ok=False, broken_at=0, reason="a line is not valid JSON")
+        if self._tail_disagrees(self._read_anchor(), entries[-1] if entries else None):
+            reason = f"entries were removed (compare {self._anchor_path}; delete it to start over)"
+            return LogVerifyResult(ok=False, broken_at=len(entries), reason=reason, entry_count=len(entries))
         prev_hash = _GENESIS_HASH
         for index, entry in enumerate(entries):
             if entry.get("prev_hash") != prev_hash:
@@ -102,9 +111,33 @@ class AuditLog:
         return FileLock(self._log_path.with_name(self._log_path.name + ".lock"), timeout_seconds=30, poll_seconds=0.01)
 
     def _last_hash(self) -> str:
-        if self._hashtail_path.is_file():
-            return self._hashtail_path.read_text(encoding="utf-8").strip() or _GENESIS_HASH
-        return _GENESIS_HASH
+        """The last line's hash, which survives a crash before the hashtail was
+        written. If entries are missing, chain from the hashtail instead so the
+        break stays visible rather than being healed by the next append."""
+        last = None
+        if self._log_path.is_file():
+            with self._log_path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    if line.strip():
+                        last = line
+        entry = json.loads(last) if last else None
+        tail = self._read_anchor()
+        if self._tail_disagrees(tail, entry):
+            return tail or _GENESIS_HASH
+        return entry["hash"] if entry else _GENESIS_HASH
+
+    def _read_anchor(self) -> str | None:
+        if self._anchor_path.is_file():
+            return self._anchor_path.read_text(encoding="utf-8").strip() or None
+        return None
+
+    @staticmethod
+    def _tail_disagrees(tail: str | None, last: dict | None) -> bool:
+        if tail is None:
+            return False  # nothing remembered here: a first run or a new machine
+        if last is None:
+            return True
+        return tail not in (last.get("hash"), last.get("prev_hash"))
 
     def _append_line(self, entry: dict) -> None:
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +149,9 @@ class AuditLog:
     def _write_hashtail(self, hash_hex: str) -> None:
         self._hashtail_path.parent.mkdir(parents=True, exist_ok=True)
         self._hashtail_path.write_text(hash_hex, encoding="utf-8")
+        if self._anchor_path != self._hashtail_path:
+            self._anchor_path.parent.mkdir(parents=True, exist_ok=True)
+            self._anchor_path.write_text(hash_hex, encoding="utf-8")
 
     @staticmethod
     def _compute_hash(prev_hash: str, entry_minus_hash: dict) -> str:

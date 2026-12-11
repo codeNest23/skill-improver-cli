@@ -23,7 +23,7 @@ from skillimprover.models import (
     TestCase,
     VersionRecommendation,
 )
-from skillimprover.pipeline.guards import raise_one_tier, touches_own_controls
+from skillimprover.pipeline.guards import raise_one_tier, risky_additions, touches_own_controls
 
 _PROPOSE_SCHEMA = {
     "type": "object",
@@ -110,6 +110,7 @@ class ProposeStage:
             f"Finding category: {finding.category.value}\n"
             f"Finding detail: {finding.detail}\n"
             f"Cited section(s):\n{cited_sections}\n\n"
+            f"Name sections by these ids exactly: {', '.join(sorted(skill.section_ids()))}\n\n"
             f"Evidence:\n{evidence_lines}\n\n"
             f"Existing confirmed behavior not to break:\n{visible_test_lines}\n\n"
             f"MemoryContext.rejected_patterns:\n{prior_rejections}\n"
@@ -123,12 +124,22 @@ class ProposeStage:
     def _to_proposed_diff(
         self, skill: SkillModel, finding: Finding, evidence: list[Evidence], response: dict
     ) -> ProposedDiff:
-        touched_sections = [s for s in response.get("touched_sections", []) if s in skill.section_ids()]
-        new_text_by_section = {
-            section_id: text
-            for section_id, text in response.get("new_text_by_section", {}).items()
-            if section_id in skill.section_ids()
-        }
+        by_id = {s.id: s for s in skill.body_sections}
+        touched_sections = list(dict.fromkeys(
+            found for name in response.get("touched_sections", []) if (found := self._section_id(name, skill))
+        ))
+        change = self._safe_enum(ChangeType, response.get("change_type"), default=ChangeType.STRUCTURAL)
+        new_text_by_section = {}
+        for name, text in response.get("new_text_by_section", {}).items():
+            section_id = self._section_id(name, skill)
+            if section_id is None or not isinstance(text, str):
+                continue
+            old = by_id[section_id].text
+            # Smaller models send the body without its heading; that must not delete the heading.
+            keeps_structure = change not in (ChangeType.DELETION, ChangeType.STRUCTURAL)
+            if by_id[section_id].heading and keeps_structure and text.strip() and not text.lstrip().startswith("#"):
+                text = old.splitlines()[0] + "\n" + text.lstrip("\n")
+            new_text_by_section[section_id] = text.rstrip("\n") + old[len(old.rstrip("\n")):]
         evidence_ids = [i for i in response.get("evidence_ids", []) if isinstance(i, int) and 0 <= i < len(evidence)]
         risk_level = self._safe_enum(RiskLevel, response.get("risk_level"), default=RiskLevel.HIGH)
         change_type = self._safe_enum(ChangeType, response.get("change_type"), default=ChangeType.STRUCTURAL)
@@ -144,7 +155,15 @@ class ProposeStage:
         ceiling = self._max_diff_lines_structural if change_type is ChangeType.STRUCTURAL else self._max_diff_lines
         exceeds_size_guard = self._diff_line_count(hunk) > ceiling
 
+        flags = risky_additions(
+            "\n".join(s.text for s in skill.body_sections),
+            "\n".join(new_text_by_section.get(s.id, s.text) for s in skill.body_sections),
+        )
+        if flags:
+            risk_level = max((risk_level, RiskLevel.HIGH), key=list(RiskLevel).index)
+
         return ProposedDiff(
+            risk_flags=tuple(flags),
             finding=finding,
             hunk=hunk,
             touched_sections=touched_sections,
@@ -157,6 +176,18 @@ class ProposeStage:
             touched_sections_valid=touched_sections_valid,
             exceeds_size_guard=exceeds_size_guard,
         )
+
+    @staticmethod
+    def _section_id(name, skill: SkillModel) -> str | None:
+        """The id itself, or an unambiguous heading or "[section id: x]" label."""
+        if not isinstance(name, str):
+            return None
+        wanted = name.strip().strip("[]").removeprefix("section id:").strip()
+        if wanted in skill.section_ids():
+            return wanted
+        title = wanted.lstrip("#").strip().lower()
+        matches = [s.id for s in skill.body_sections if s.heading and s.heading.lower() == title]
+        return matches[0] if len(matches) == 1 else None
 
     def _build_hunk(
         self, skill: SkillModel, new_text_by_section: dict[str, str], declared_sections: list[str]
