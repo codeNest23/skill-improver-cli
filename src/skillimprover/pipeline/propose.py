@@ -9,7 +9,7 @@ from __future__ import annotations
 import dataclasses
 import difflib
 
-from skillimprover import prompts
+from skillimprover import prompts, sources
 from skillimprover.gateway import ModelGateway
 from skillimprover.models import (
     ChangeType,
@@ -45,12 +45,14 @@ class ProposeStage:
     """One call per finding. Depends on a ModelGateway (dependency
     inversion) — tests never need a real API key or network access."""
 
-    def __init__(self, gateway: ModelGateway, *, model: str, max_diff_lines: int, max_diff_lines_structural: int, section_scope_slack_lines: int):
+    def __init__(self, gateway: ModelGateway, *, model: str, max_diff_lines: int, max_diff_lines_structural: int, section_scope_slack_lines: int,
+                 page_reader=None):
         self._gateway = gateway
         self._model = model
         self._max_diff_lines = max_diff_lines
         self._max_diff_lines_structural = max_diff_lines_structural
         self._slack = section_scope_slack_lines
+        self._page_reader = page_reader  # url -> visible text or None; None turns the source check off
 
     def propose(
         self,
@@ -162,6 +164,12 @@ class ProposeStage:
         old_body = "\n".join(s.text for s in skill.body_sections)
         new_body = "\n".join(new_text_by_section.get(s.id, s.text) for s in skill.body_sections)
         flags = risky_additions(old_body, new_body)
+        source_check = None
+        if self._page_reader is not None and evidence_ids and hunk:
+            terms = sources.introduced_terms(old_body, new_body)
+            source_check, missing = sources.check(terms, [evidence[i].url for i in evidence_ids], self._page_reader)
+            if missing:
+                flags.append(f"uses {', '.join(missing[:4])}, which is on none of the cited pages")
         if undeclared:
             flags.append(f"changes a section it did not declare: {', '.join(undeclared)}")
         if flags:
@@ -169,6 +177,7 @@ class ProposeStage:
 
         return ProposedDiff(
             risk_flags=tuple(flags),
+            source_check=source_check,
             version_only=only_versions_changed(old_body, new_body, [lib.name for lib in skill.dependencies.libraries]),
             sources=tuple((evidence[i].url, evidence[i].claim) for i in evidence_ids),
             finding=finding,

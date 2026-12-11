@@ -138,6 +138,7 @@ It exits 1 on errors and 2 if it found no skill to check.
 - Only a file that git tracks and that has no uncommitted change is written, so there is always something to roll back to.
 - Branches and commits contain the skill file only, never your other work.
 - The frontmatter is carried over exactly as you wrote it.
+- The cited pages are opened, and you are warned when a command, flag or version the edit adds is not on them.
 - You are warned when an edit changes any code, adds a link, or tested worse.
 - Without a person, policy mode applies only newer versions of dependencies the skill declares.
 - A provider's key goes to that provider's own address; a project's config file cannot redirect it.
@@ -147,7 +148,7 @@ These reduce risk; they do not remove it. Skill text and web pages are untrusted
 
 ## Limits
 
-Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill: nothing checks that a source says what the model reports, so open the sources before you approve. The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
+Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill. Cited pages are now checked for the commands and versions an edit adds, not for whether its sentences are true, so still open the sources. The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

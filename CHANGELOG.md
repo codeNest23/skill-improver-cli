@@ -10,6 +10,8 @@
 - Every edit that changes code (fenced or indented blocks, inline code, prompt lines) is flagged for the approver.
 
 ### Added
+- Cited pages are opened and checked: you are warned when a command, flag or version an edit adds is on none of
+  them, and it is never auto-applied. Turn off with `research.verify_sources: false`.
 - `skillimp log redact [--ask]` removes credentials, addresses and exact text you type from the audit log and the
   other files under `.skillimprover/`, then re-signs the log and records that it did.
 - Redaction also removes random-looking strings, and `feedback add` and `memory note` print what was stored.

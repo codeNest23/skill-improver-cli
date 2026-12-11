@@ -36,6 +36,7 @@ def _run_note(args: argparse.Namespace) -> int:
     skill = session.skill_named(args.skill)
     memory = cli._build_memory(session.config, session.root)
     now = datetime.now(timezone.utc).isoformat()
+    typed = args.note
     if session.config.get("feedback", "redact_before_log"):
         args.note = redact(args.note)  # removing a note matches the same way
     cli._build_audit_log(session.config, session.root).append({
@@ -44,6 +45,7 @@ def _run_note(args: argparse.Namespace) -> int:
     })
     if args.remove:
         memory.remove_note(skill.skill_id, args.note)
+        memory.remove_note(skill.skill_id, typed)  # one stored before redaction existed
     else:
         memory.record_note(skill.skill_id, args.note, now)
     print("note removed" if args.remove else "noted; audit and propose will treat it as a standing constraint")

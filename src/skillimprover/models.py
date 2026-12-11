@@ -265,6 +265,7 @@ class ProposedDiff:
     risk_flags: tuple = ()  # new links, shell pipes and the like, for the approver
     sources: tuple = ()  # (url, what the model says it says) for each piece of evidence cited
     version_only: bool = False  # nothing but version numbers or dates differs
+    source_check: str | None = None  # confirmed | missing | unreadable; None = not checked
 
     def apply_to(self, skill: "SkillModel") -> "SkillModel":
         """A scratch, in-memory copy of `skill` with `new_text_by_section`

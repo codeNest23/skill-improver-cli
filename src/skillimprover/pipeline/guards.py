@@ -89,10 +89,17 @@ def only_versions_changed(old_body: str, new_body: str, dependencies: list[str])
     old, new = old_body.rstrip("\n").split("\n"), new_body.rstrip("\n").split("\n")
     if old == new or len(old) != len(new):
         return False
+    lead = ""  # "Never install:" above a list covers the lines under it
     for before, after in zip(old, new):
+        if before.rstrip().endswith(":"):
+            lead = before
+        elif not before.strip().startswith(("-", "*")):
+            lead = ""
         if before == after:
             continue
-        if "://" in before + after or version.sub("\\1\0", before) != version.sub("\\1\0", after):
+        # In "never install x 2.0" a new number changes what is forbidden.
+        forbids = re.search(r"(?i)\b(never|not|avoid|without|except|vulnerable|below|older)\b|n['\u2019]t\b", f"{lead} {before}")
+        if forbids or "://" in before + after or version.sub("\\1\0", before) != version.sub("\\1\0", after):
             return False
         for was, now in zip(version.findall(before), version.findall(after)):
             if [int(n) for n in now[1].split(".")] < [int(n) for n in was[1].split(".")]:
@@ -140,6 +147,8 @@ def auto_apply_blockers(
     if diff.unsupported:
         blockers.append("no evidence is linked")
     blockers.extend(diff.risk_flags)
+    if diff.source_check == "unreadable":
+        blockers.append("no cited page could be opened to check the change against")
     # Any sentence in a skill can be an instruction, so no list of bad ones is enough.
     if guards.get("auto_apply_scope", "versions") != "any" and not (
         diff.version_only and diff.change_type is ChangeType.DEPENDENCY_VERSION

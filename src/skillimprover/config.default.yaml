@@ -52,6 +52,7 @@ models:
 research:
   source_priority: [security_advisories, official_docs, changelogs, papers, blogs]
   max_sources_per_finding: 5
+  verify_sources: true  # open cited pages and warn if what an edit adds is not on them
   trusted_domains: {}   # name: [example.com/docs]; "*.example.com" also allows its subdomains
 
 testing:

@@ -13,6 +13,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from skillimprover.redaction import redact
 from skillimprover.models import ApprovedPattern, MemoryContext, RejectedPattern
 
 _SCHEMA = """
@@ -143,7 +144,10 @@ class MemoryStage:
         self._execute("INSERT INTO user_notes VALUES (?, ?, ?)", (skill_id, note, at))
 
     def remove_note(self, skill_id: str, note: str) -> None:
-        self._execute("DELETE FROM user_notes WHERE skill_id = ? AND note = ?", (skill_id, note))
+        # A note kept before redaction and a removal logged after it are the same note.
+        stored = [row[0] for row in self._optional("SELECT note FROM user_notes WHERE skill_id = ?", skill_id)]
+        for match in {n for n in stored if redact(n) == redact(note)}:
+            self._execute("DELETE FROM user_notes WHERE skill_id = ? AND note = ?", (skill_id, match))
 
     def record_baseline(self, skill_id: str, score: float, at: str) -> None:
         self._execute("INSERT INTO test_baselines VALUES (?, ?, ?)", (skill_id, score, at))

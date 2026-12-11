@@ -21,18 +21,25 @@ _KNOWN = (
     # The name may sit inside a longer one (AWS_SECRET_ACCESS_KEY), but not "tokenizer" or "max_tokens".
     # An unquoted value needs eight characters with a digit or symbol, so "password: required" stays.
     re.compile(
-        r"(?i)(?<![A-Za-z0-9])\w*(api[_-]?key|secret|password|passwd|token)(?!iz|s\s*[:=]\s*\d+(?!\w))\w*\s*[:=]\s*"
+        r"(?i)(?<![A-Za-z0-9])\w*(api[_-]?key|secret|password|passwd|token)(?!iz|s\s*[:=]\s*\d+(?!\w))\w*[\"']?\s*[:=]\s*"
+        # Not the value itself: read from the environment, a <placeholder>, "(required)" or a function call.
+        r"(?!os\.environ|os\.getenv|process\.env|\$\{?\w|<[^<>\s]*>|\([a-z ]+\)|(?-i:[a-z_][a-z_.]*)\([^\s]*\))"
         r"(\"[^\"]*\"|'[^']*'|(?=\S*(?:\d|[^\w\s.,;:!?)\]'\"]))\S{8,})"
     ),
+    # "--password VALUE", but not a sentence about the flag: the value needs a digit or symbol.
+    re.compile(
+        r"(?i)(?<!\S)--(?:[\w-]*-)?(api[_-]?key|secret|password|passwd|token)[ =]+"
+        r"(?![<$(-])(?=\S*(?:\d|[^\w\s.,;:!?]))\S{6,}"
+    ),
     # The ending must be letters, so a package pin such as react@18.2.0 is not taken for an address.
-    re.compile(r"[\w.+-]+@(?!\d+\.\d)[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}\b"),
+    re.compile(r"(?<![\w.+-])(?!git@)[\w.+-]+@(?!\d+\.\d)[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}\b"),
 )
 _URL = re.compile(r"https?://\S+")
 _WORD = re.compile(r"[A-Za-z0-9+/_=-]{20,}")
 
 
 # A hex string introduced as one of these is a public identifier.
-_PUBLIC_HEX = re.compile(r"(?i)(commit|sha1|sha256|digest|hash|request[ _-]?id)[\s:=#]*$")
+_PUBLIC_HEX = re.compile(r"(?i)(commit|sha1|sha256|sha|digest|hash|revision|rev|fixed in|request[ _-]?id)[\s:=#]*$")
 
 
 _CHUNK = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")  # split at capitals and digits
