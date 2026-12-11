@@ -206,10 +206,10 @@ class ClaudeCodeProjectDeliveryAdapter(_GitBackedLocalDeliveryAdapter):
         if repo_root is None:
             return DeliveryResult(target=self.target, status=result.status, installed_path_or_url=result.installed_path_or_url, message="not in a git repo — commit/PR skipped")
 
-        branch_name = f"skillimp/deliver-{skill.name}-{uuid.uuid4().hex[:8]}"
+        branch_name = f"skillimp/deliver-{git_utils.branch_slug(skill.name)}-{uuid.uuid4().hex[:8]}"
         try:
             git_utils.create_branch(repo_root, branch_name)
-            git_utils.commit_all(repo_root, f"skillimp: deliver {skill.name}")
+            git_utils.commit_paths(repo_root, [self._target_dir(skill)], f"skillimp: deliver {skill.name}")
         except GitError as exc:
             return DeliveryResult(target=self.target, status=result.status, installed_path_or_url=result.installed_path_or_url, message=f"branch/commit failed: {exc}")
 

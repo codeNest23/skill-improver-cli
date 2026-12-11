@@ -12,7 +12,7 @@ command scans on demand, ignoring the cadence.
 from __future__ import annotations
 
 from skillimprover import prompts
-from skillimprover.gateway import ModelGateway
+from skillimprover.gateway import GatewayError, ModelGateway
 from skillimprover.models import Finding, FindingCategory, MemoryContext, SkillModel
 from skillimprover.pipeline.knowledge import KnowledgeRepository
 
@@ -55,6 +55,8 @@ class HorizonScanStage:
         self._knowledge = knowledge
 
     def scan(self, skill: SkillModel, memory: MemoryContext) -> list[Finding]:
+        if not self._gateway.supports_web_search:
+            raise GatewayError("horizon scan needs a provider with web search (anthropic or claude-code)")
         response = self._gateway.complete_structured(
             model=self._model,
             system=_SYSTEM_PROMPT,

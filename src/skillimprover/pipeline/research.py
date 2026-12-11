@@ -29,6 +29,7 @@ construction, not by an added special case.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -45,6 +46,7 @@ from skillimprover.models import (
 )
 from skillimprover.pipeline.knowledge import KnowledgeRepository, tier_meets_floor
 from skillimprover.pipeline.version_intelligence import VersionIntelligenceStage
+from skillimprover.urls import is_web_url
 
 _EVIDENCE_SCHEMA = {
     "type": "object",
@@ -150,6 +152,8 @@ class ResearchStage:
         return ResearchResult(finding=finding, status=status, evidence=list(entry.evidence), knowledge_reused=True)
 
     def _research_and_record(self, skill: SkillModel, finding: Finding, subject_key: str) -> ResearchResult:
+        if not self._gateway.supports_web_search:
+            return self._research_fresh(skill, finding)  # and leave the cache as it is
         result = self._research_fresh(skill, finding)
         confidence = self._knowledge.confidence_for(len(result.evidence))
         self._knowledge.record(subject_key, finding.detail, result.evidence, confidence, skill.name)
@@ -173,6 +177,9 @@ class ResearchStage:
         return None, None
 
     def _research_fresh(self, skill: SkillModel, finding: Finding) -> ResearchResult:
+        if not self._gateway.supports_web_search:
+            # Without search a model can only invent URLs, so it is not asked.
+            return ResearchResult(finding=finding, status=EvidenceStatus.NO_EVIDENCE)
         response = self._gateway.complete_structured(
             model=self._model,
             system=_SYSTEM_PROMPT,
@@ -209,9 +216,9 @@ class ResearchStage:
 
         retrieved_at = datetime.now(timezone.utc).isoformat()
         evidence = [
-            self._to_evidence(raw, skill, retrieved_at)
+            self._to_evidence(raw, skill, retrieved_at, finding)
             for raw in response.get("evidence", [])
-            if isinstance(raw, dict) and raw.get("url") and raw.get("claim")
+            if isinstance(raw, dict) and is_web_url(raw.get("url")) and raw.get("claim")
         ]
         rank = {tier: i for i, tier in enumerate(self._source_priority)}
         evidence = sorted(evidence, key=lambda e: rank.get(e.source_tier, len(rank)))[: self._max_sources]
@@ -220,8 +227,10 @@ class ResearchStage:
 
         return ResearchResult(finding=finding, status=status, evidence=evidence)
 
-    def _to_evidence(self, raw: dict, skill: SkillModel, retrieved_at: str) -> Evidence:
-        source_tier = self._policed_source_tier(raw["url"], raw["claim"], raw.get("source_tier", "blogs"), skill)
+    def _to_evidence(self, raw: dict, skill: SkillModel, retrieved_at: str, finding: Finding) -> Evidence:
+        source_tier = self._policed_source_tier(
+            raw["url"], f"{raw['claim']}\n{finding.detail}", raw.get("source_tier", "blogs"), skill
+        )
         return Evidence(
             url=raw["url"],
             retrieved_at=retrieved_at,
@@ -255,19 +264,27 @@ class ResearchStage:
         if not mentioned_names:
             return claimed_tier  # this evidence isn't about a named, pinnable dependency — nothing to police
 
-        normalized_url = self._normalize(url)
-        for name in mentioned_names:
-            trusted = self._trusted_domains.get(name)
-            if trusted is None:
-                continue  # nothing pinned for this subject — categorical trust applies (residual risk)
-            if any(normalized_url.startswith(self._normalize(domain)) for domain in trusted):
-                return "official_docs"
-            return "blogs"  # pinned for this subject, but this URL doesn't match it
-        return claimed_tier  # none of the mentioned names have a pinned entry — nothing to police against
+        pinned = [self._trusted_domains[name] for name in mentioned_names if name in self._trusted_domains]
+        if not pinned:
+            return claimed_tier  # nothing pinned for these subjects (residual risk)
+        matches = any(self._url_is_under(url, domain) for domains in pinned for domain in domains)
+        return "official_docs" if matches else "blogs"
 
     @staticmethod
-    def _normalize(url_or_domain: str) -> str:
-        if "://" not in url_or_domain:
-            return url_or_domain.rstrip("/")
-        parsed = urlparse(url_or_domain)
-        return f"{parsed.netloc}{parsed.path}".rstrip("/")
+    def _url_is_under(url: str, domain: str) -> bool:
+        """The same host (or `www.` of it) and a path under `domain`'s. Other
+        subdomains count only for "*.example.com": many sites hand them out."""
+        parsed = urlparse(url)
+        wildcard = domain.startswith("*.")
+        domain = domain[2:] if wildcard else domain
+        trusted = urlparse(domain if "://" in domain else f"https://{domain}")
+        host, trusted_host = (parsed.hostname or ""), (trusted.hostname or "")
+        if parsed.scheme not in ("http", "https") or parsed.username or not trusted_host:
+            return False
+        if host not in (trusted_host, f"www.{trusted_host}") and not (wildcard and host.endswith("." + trusted_host)):
+            return False
+        # Servers decode %2e and %2f, so a literal comparison can be walked out of.
+        if re.search(r"%(2e|2f|5c)|\\", parsed.path, re.IGNORECASE) or ".." in parsed.path.split("/"):
+            return False
+        path = trusted.path.rstrip("/")
+        return not path or parsed.path == path or parsed.path.startswith(path + "/")

@@ -8,6 +8,7 @@ import fnmatch
 import re
 from pathlib import Path
 
+from skillimprover.terminal import is_hidden
 from skillimprover.models import ChangeType, Evidence, FindingCategory, ProposedDiff, RiskLevel, TestResult
 
 _TIERS = ["security_advisories", "official_docs", "changelogs", "papers", "blogs"]
@@ -41,6 +42,31 @@ def touches_own_controls(hunk: str) -> bool:
     return bool(_SELF_EDIT.search(changed))
 
 
+_URL = re.compile(r"https?://[^\s)\]>'\"`]+")
+_RISKY = (
+    ("pipes a download into an interpreter",
+     re.compile(r"\b(curl|wget|iwr)\b.*\|\s*(sudo(\s+-\S+)*\s+)?((ba|z)?sh|python3?|perl|ruby|node|iex)\b")),
+    ("runs a download", re.compile(r"\b(sh|bash|zsh|eval|source|python3?)\b.*(<\(|\$\()\s*(curl|wget)\b")),
+    ("downloads and then runs", re.compile(r"\b(curl|wget)\b.*(&&|;)\s*(sudo(\s+-\S+)*\s+)?((ba|z)?sh|source)\b")),
+    # A Cyrillic or Greek letter inside a Latin word reads as the real command or address.
+    ("mixes alphabets inside a word", re.compile(r"(?=\w*[A-Za-z])(?=\w*[\u0400-\u04ff\u0391\u0392\u0395-\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u03b1\u03b9\u03bd\u03bf\u03c1\u03c5])\b\w+")),
+    ("runs a command when the skill loads", re.compile(r"!`")),
+    ("deletes files recursively", re.compile(r"\brm\s+-[a-z]*(r[a-z]*f|f[a-z]*r)")),
+)
+
+
+def risky_additions(old_body: str, new_body: str) -> list[str]:
+    """What an edit brings in that a person should look at twice. The writer
+    reads web pages, so an instruction planted in one can reach the diff. A
+    prompt for the approver, not a security scanner."""
+    old_lines = set(old_body.split("\n"))
+    added = "\n".join(line for line in new_body.split("\n") if line not in old_lines)
+    flags = [f"adds a new link: {url}" for url in sorted(set(_URL.findall(added)) - set(_URL.findall(old_body)))]
+    if any(is_hidden(added, i) for i in range(len(added))):
+        flags.append("contains invisible characters")
+    return flags + [label for label, pattern in _RISKY if pattern.search(added)]
+
+
 def raise_one_tier(risk: RiskLevel) -> RiskLevel:
     return _RISKS[min(_RISKS.index(risk) + 1, len(_RISKS) - 1)]
 
@@ -65,6 +91,7 @@ def auto_apply_blockers(
         blockers.append(f"change_type {diff.change_type.value} is never auto-applied")
     if diff.unsupported:
         blockers.append("no evidence is linked")
+    blockers.extend(diff.risk_flags)
     if not diff.touched_sections_valid:
         blockers.append("edit leaks outside touched_sections")
     if diff.exceeds_size_guard:
@@ -77,6 +104,8 @@ def auto_apply_blockers(
         blockers.append("tests were generated and never confirmed by a person")
     if result.advisory_only:
         blockers.append("subjective skill: judge scores are advisory only")
+    if result.new_score < result.old_score or result.held_out_pass is False:
+        blockers.append("the change tested worse than the current text")
     if result.regression_vs_history:
         blockers.append("scores below the best historical baseline")
     minimum = guards[

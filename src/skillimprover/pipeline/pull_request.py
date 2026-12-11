@@ -56,6 +56,8 @@ from skillimprover.pipeline.log import AuditLog
 from skillimprover.pipeline.test import TestStage
 from skillimprover.state_machine import ChangeState, ChangeStateMachine, FailureReason
 
+_TOOL_ERRORS = (GitError, OSError, ValueError, subprocess.TimeoutExpired)  # gh missing, hung or garbled
+
 _TERMINAL_LOG_STATES = frozenset(
     {"approved", "rejected", "applied", "failed", "post_apply_check", "rolled_back", "rollback_failed"}
 )
@@ -323,6 +325,8 @@ class PullRequestFlow:
         change_id: str,
         format_adapter: FormatAdapter,
     ) -> PullRequestOutcome:
+        if git_utils.leaves_its_repository(skill.source.file):
+            return self._pr_fail(change_id, skill, FailureReason.CONFLICT, "the skill file links outside its repository")
         repo_root = git_utils.find_repo_root(skill.source.file)
         if repo_root is None:
             return PullRequestOutcome(
@@ -343,7 +347,12 @@ class PullRequestFlow:
 
     def _open_new_pr(self, skill: SkillModel, diff: ProposedDiff, repo_root: Path, change_id: str, format_adapter: FormatAdapter) -> PullRequestOutcome:
         base_branch = git_utils.current_branch(repo_root)
-        protection = self._gateway.check_branch_protection(repo_root, base_branch)
+        if base_branch == "HEAD":
+            return self._pr_fail(change_id, skill, FailureReason.CONFLICT, "HEAD is detached: check out the branch the PR should target")
+        try:
+            protection = self._gateway.check_branch_protection(repo_root, base_branch)
+        except _TOOL_ERRORS as exc:
+            return self._pr_fail(change_id, skill, FailureReason.ADAPTER_WRITE_ERROR, f"could not check branch protection: {exc}")
         if not protection.ok:
             return PullRequestOutcome(
                 state=ChangeState.TESTED,
@@ -356,7 +365,7 @@ class PullRequestFlow:
         if not git_utils.is_working_tree_clean(repo_root, skill.source.file):
             return self._pr_fail(change_id, skill, FailureReason.DIRTY_WORKING_TREE, "uncommitted changes present before opening a PR")
 
-        branch_name = f"skillimp/{skill.name}-{change_id[-8:]}"
+        branch_name = f"skillimp/{git_utils.branch_slug(skill.name)}-{change_id[-8:]}"
         try:
             git_utils.create_branch(repo_root, branch_name)
         except GitError as exc:
@@ -364,7 +373,7 @@ class PullRequestFlow:
 
         try:
             format_adapter.write(skill, diff)
-            git_utils.commit_all(repo_root, f"skillimp: {diff.reason}")
+            git_utils.commit_paths(repo_root, [skill.source.file], f"skillimp: {diff.reason}")
             # Captured *here*, while still checked out on the branch,
             # right after the commit that will actually be merged later
             # — this is the real, exact byte-for-byte content Test (6)
@@ -379,13 +388,19 @@ class PullRequestFlow:
             # this project exist specifically to avoid.
             expected_content_hash = self._ingest.reread(skill).content_hash
         except (GitError, OSError) as exc:
-            git_utils.checkout_branch(repo_root, base_branch)
+            try:
+                git_utils.checkout_head(repo_root, skill.source.file)  # a half-written file must not follow us back
+            finally:
+                git_utils.checkout_branch(repo_root, base_branch)
             return self._pr_fail(change_id, skill, FailureReason.ADAPTER_WRITE_ERROR, f"could not commit the diff onto {branch_name}: {exc}")
 
         git_utils.checkout_branch(repo_root, base_branch)  # the tracked file on base_branch is untouched until a real merge
         git_utils.push_branch_best_effort(repo_root, branch_name)
 
-        pr = self._gateway.open_pr(repo_root, branch_name, base_branch, title=f"skillimp: {diff.reason}", body=diff.hunk)
+        try:
+            pr = self._gateway.open_pr(repo_root, branch_name, base_branch, title=f"skillimp: {diff.reason}", body=diff.hunk)
+        except _TOOL_ERRORS as exc:
+            return self._pr_fail(change_id, skill, FailureReason.ADAPTER_WRITE_ERROR, f"branch {branch_name} is committed but the PR could not be opened: {exc}")
         entry = self._log.append(
             self._entry(
                 change_id,
@@ -415,7 +430,10 @@ class PullRequestFlow:
         expected_content_hash: str | None,
         pre_diff: dict | None,
     ) -> PullRequestOutcome:
-        refreshed = self._gateway.get_status(repo_root, pr)
+        try:
+            refreshed = self._gateway.get_status(repo_root, pr)
+        except _TOOL_ERRORS as exc:
+            return PullRequestOutcome(state=ChangeState.AWAITING_APPROVAL, pr=pr, detail=f"could not check the PR: {exc}")
 
         if refreshed.state is PullRequestState.OPEN:
             return PullRequestOutcome(state=ChangeState.AWAITING_APPROVAL, pr=refreshed, detail=f"PR for branch {refreshed.branch_name} is still open; awaiting merge")

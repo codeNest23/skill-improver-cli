@@ -86,7 +86,7 @@ class BudgetTrackingGateway(ModelGateway):
     shape as `ZipAdapter`/`GithubAdapter`'s decorator pattern) — the
     inner gateway never needs to know a budget exists."""
 
-    _ASSUMED_OUTPUT_TOKENS = 4096  # mirrors AnthropicGateway's own hardcoded max_tokens cap
+    _ASSUMED_OUTPUT_TOKENS = 8192  # mirrors AnthropicGateway's own hardcoded max_tokens cap
     _CHARS_PER_TOKEN_ESTIMATE = 4
 
     def __init__(self, inner: ModelGateway, budget: RunBudget):
@@ -96,6 +96,10 @@ class BudgetTrackingGateway(ModelGateway):
     @property
     def budget(self) -> RunBudget:
         return self._budget
+
+    @property
+    def supports_web_search(self) -> bool:
+        return self._inner.supports_web_search
 
     def complete_structured(
         self,
@@ -110,7 +114,8 @@ class BudgetTrackingGateway(ModelGateway):
         estimated_tokens = self._estimate_tokens(system, user)
         estimated_searches = max_search_uses if enable_web_search else 0
         self._budget.ensure_available(estimated_tokens, estimated_searches)
-        result = self._inner.complete_structured(
+        self._budget.charge(estimated_tokens, estimated_searches)  # first: a failed call still costs money
+        return self._inner.complete_structured(
             model=model,
             system=system,
             user=user,
@@ -118,15 +123,12 @@ class BudgetTrackingGateway(ModelGateway):
             enable_web_search=enable_web_search,
             max_search_uses=max_search_uses,
         )
-        self._budget.charge(estimated_tokens, estimated_searches)
-        return result
 
     def complete_text(self, *, model: str, system: str, user: str) -> str:
         estimated_tokens = self._estimate_tokens(system, user)
         self._budget.ensure_available(estimated_tokens)
-        result = self._inner.complete_text(model=model, system=system, user=user)
         self._budget.charge(estimated_tokens)
-        return result
+        return self._inner.complete_text(model=model, system=system, user=user)
 
     @classmethod
     def _estimate_tokens(cls, system: str, user: str) -> int:

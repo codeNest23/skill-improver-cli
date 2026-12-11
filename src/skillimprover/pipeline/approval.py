@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 
 from skillimprover.git_utils import current_user_identity
 from skillimprover.models import ApprovalDecision, ChangeType, ProposedDiff, RiskLevel, TestResult
+from skillimprover.terminal import printable
 
 _RISK_RANK = {RiskLevel.LOW: 0, RiskLevel.MEDIUM: 1, RiskLevel.HIGH: 2, RiskLevel.STRUCTURAL: 3}
 
@@ -45,19 +46,28 @@ class CliApprovalPrompter(ApprovalPrompter):
     stdin/stdout."""
 
     def ask(self, diff: ProposedDiff, test_result: TestResult, risk_level: RiskLevel) -> tuple[bool, str | None]:
-        print(f"\n--- Proposed change: {diff.finding.detail} ---")
-        print(f"In plain words: {' '.join(diff.reason.split())}")
+        show = lambda text: print(printable(text))  # noqa: E731
+        show(f"\n--- Proposed change: {diff.finding.detail} ---")
+        show(f"In plain words: {' '.join(diff.reason.split())}")
         if diff.repeat_of:
-            print(f"Seen before — {diff.repeat_of}")
+            show(f"Seen before — {diff.repeat_of}")
+        if test_result.new_score < test_result.old_score or test_result.held_out_pass is False:
+            show("Warning: the proposed text tested WORSE than the current text.")
+        if diff.unsupported:
+            show("Warning: no evidence supports this change.")
+        for flag in diff.risk_flags:
+            show(f"Warning: this edit {flag}.")
+        if test_result.tests_run < 5:  # even 3 wins of 3 happens by chance one time in eight
+            show(f"Note: {test_result.tests_run} test task(s) is too few to show an improvement; read the diff.")
         if test_result.regression_vs_history:
-            print("Warning: this scores below the best result this skill has had (regression_vs_history).")
-        print(f"risk_level={risk_level.value} change_type={diff.change_type.value}")
-        print(f"test: old={test_result.old_score:.2f} new={test_result.new_score:.2f} held_out_pass={test_result.held_out_pass}")
-        print(diff.hunk)
+            show("Warning: this scores below the best result this skill has had (regression_vs_history).")
+        show(f"risk_level={risk_level.value} change_type={diff.change_type.value}")
+        show(f"test: old={test_result.old_score:.2f} new={test_result.new_score:.2f} held_out_pass={test_result.held_out_pass}")
+        show(diff.hunk)
         if test_result.advisory_only:
-            print("Scores are advisory only for this change; compare the outputs yourself:")
+            show("Scores are advisory only for this change; compare the outputs yourself:")
             for task, old, new in test_result.samples:
-                print(f"\n## Task: {task}\n--- current ---\n{old}\n--- proposed ---\n{new}")
+                show(f"\n## Task: {task}\n--- current ---\n{old}\n--- proposed ---\n{new}")
         answer = input("Approve this change? [y/N/c = request changes]: ").strip().lower()
         if answer == "y":
             return True, None

@@ -9,6 +9,7 @@ import json
 import zipfile
 from pathlib import Path
 
+from skillimprover import git_utils
 from skillimprover.adapters import FormatAdapter
 from skillimprover.adapters.embedded import EmbeddedAdapter, MalformedMarkersError
 from skillimprover.adapters.zip import NoSkillMdInArchiveError
@@ -64,6 +65,9 @@ class ProjectIngest(IngestStage):
     def ingest(self, path: Path) -> SkillModel:
         if path_matches(path, self._exclude, self._root):
             raise NoAdapterError("path is excluded by security.exclude_paths")
+        file = Path(path) / "SKILL.md" if Path(path).is_dir() else Path(path)
+        if git_utils.leaves_its_repository(file):
+            raise NoAdapterError("it is a link that points outside its repository")
         try:
             skill = super().ingest(path)
         except (MalformedMarkersError, NoSkillMdInArchiveError, zipfile.BadZipFile, UnicodeDecodeError) as exc:

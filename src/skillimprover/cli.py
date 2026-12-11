@@ -52,6 +52,10 @@ from skillimprover.pipeline.research import ResearchStage
 from skillimprover.pipeline.skills_api import SkillsApiHarness, pending_uploads
 from skillimprover.pipeline.test import TestStage
 from skillimprover.pipeline.version_intelligence import VersionIntelligenceStage
+from skillimprover.providers import (
+    PROVIDERS, ClaudeCodeGateway, OllamaGateway, OpenAICompatibleGateway, ProviderConfigError, resolve_endpoint,
+)
+from skillimprover.terminal import printable
 from skillimprover.signing import SigningKeyStore
 from skillimprover.state_machine import ChangeState, FailureReason
 
@@ -141,6 +145,7 @@ class SkillAuditResult:
     proposals: list[ProposeTestOutcome | None] = field(default_factory=list)  # 1:1 with findings; None where propose/test errored
     error: str | None = None  # ingest/audit failed — nothing usable for this skill
     suppressed: list[str] = field(default_factory=list)  # findings skipped because of memory
+    no_edit: list[str] = field(default_factory=list)  # findings with no proposal, so none is dropped silently
     research_error: str | None = None  # findings exist, but Research (stage 4) couldn't run
     propose_test_error: str | None = None  # findings/evidence exist, but Propose/Test (stages 5-6) couldn't run
 
@@ -168,7 +173,7 @@ class ProposeTestLoop:
     def run(
         self, skill: SkillModel, finding: Finding, research: ResearchResult, memory: MemoryContext,
         prior_feedback: str | None = None,
-    ) -> ProposeTestOutcome:
+    ) -> ProposeTestOutcome | None:
         visible_tests, held_out_tests = self._test.split_held_out(skill.tests) if skill.tests else ([], [])
         best: tuple[ProposedDiff, TestResult] | None = None
 
@@ -177,7 +182,10 @@ class ProposeTestLoop:
                 skill, finding, research.evidence, memory=memory, visible_tests=visible_tests, prior_feedback=prior_feedback,
                 version_recommendation=research.version_recommendation,
             )
-            if iteration == 1 and not skill.tests:
+            if not diff.hunk:  # the writer changed nothing: there is nothing to test or approve
+                prior_feedback = f"{prior_feedback or ''} The last attempt left the text unchanged.".strip()
+                continue
+            if (not visible_tests and not held_out_tests) and not skill.tests:
                 generated = self._test.generate_tests(skill)
                 visible_tests, held_out_tests = self._test.split_held_out(generated)
 
@@ -190,10 +198,12 @@ class ProposeTestLoop:
             )
             if best is None or result.new_score > best[1].new_score:
                 best = (diff, result)
-            if result.new_score >= result.old_score and result.held_out_pass is not False:
+            if result.status == "ok" and result.new_score >= result.old_score and result.held_out_pass is not False:
                 return ProposeTestOutcome(diff=diff, test_result=result, iterations=iteration, status="resolved", held_out_tests=held_out_tests)
             prior_feedback = f"Iteration {iteration} scored new={result.new_score:.2f} vs old={result.old_score:.2f}: {result.judge_notes}"
 
+        if best is None:
+            return None
         return ProposeTestOutcome(diff=best[0], test_result=best[1], iterations=self._max_iterations, status="unresolved", held_out_tests=held_out_tests)
 
 
@@ -301,6 +311,7 @@ class SkillAuditRunner:
             if findings and not result.research_results:
                 return result
             result.proposals, result.propose_test_error = self._propose_each(skill, memory, findings, result.research_results)
+            result.no_edit = [f.detail for f, p in zip(findings, result.proposals) if p is None]
         except BudgetExceededError as exc:
             self.budget_exhausted = True
             stage = "propose_test_error" if result.research_results else "research_error"
@@ -346,7 +357,7 @@ class TextReportFormatter:
     def format(self, results: list[SkillAuditResult]) -> str:
         if not results:
             return "No skills discovered."
-        return "\n\n".join(self._format_one(result) for result in results)
+        return printable("\n\n".join(self._format_one(result) for result in results))
 
     def _format_one(self, result: SkillAuditResult) -> str:
         lines = [f"== {result.path} =="]
@@ -371,6 +382,9 @@ class TextReportFormatter:
             lines.append(f"  warning: {result.research_error}")
         if result.propose_test_error:
             lines.append(f"  warning: {result.propose_test_error}")
+
+        for detail in result.no_edit:
+            lines.append(f"  no edit proposed for: {detail}")
 
         # research_results / proposals are each produced 1:1, in order,
         # with findings (ResearchStage's and ProposeTestLoop's own
@@ -416,7 +430,7 @@ class TextReportFormatter:
     def format_change_outcomes(self, outcomes: list[ChangeOutcome]) -> str:
         if not outcomes:
             return "No proposed changes."
-        return "\n\n".join(self._format_change_outcome(outcome) for outcome in outcomes)
+        return printable("\n\n".join(self._format_change_outcome(outcome) for outcome in outcomes))
 
     def _format_change_outcome(self, outcome: ChangeOutcome) -> str:
         lines = [f"== {outcome.skill.name}: {outcome.diff.finding.detail} =="]
@@ -458,20 +472,45 @@ def _build_gateway(config: Config) -> ModelGateway:
     Test — all of `_build_audit_runner`'s and `_run_apply_command`'s
     own `TestStage`) shares this one instance, so the cap is enforced
     uniformly across the whole run, not per-stage."""
-    api_key = os.environ.get(config.api_key_env)
-    if not api_key:
-        raise SystemExit(
-            f"{config.api_key_env} is not set — Audit (stage 3) needs a real model call "
-            "and cannot run without an API key."
-        )
-    real_gateway = AnthropicGateway(
-        api_key=api_key,
-        max_retries=config.gateway_max_retries,
-        base_backoff_seconds=config.gateway_base_backoff_seconds,
-        max_backoff_seconds=config.gateway_max_backoff_seconds,
-    )
     budget = RunBudget(config.budgets_max_tokens_per_run, config.budgets_max_searches_per_run)
-    return BudgetTrackingGateway(real_gateway, budget)
+    return BudgetTrackingGateway(_build_provider_gateway(config), budget)
+
+
+def _build_provider_gateway(config: Config) -> ModelGateway:
+    llm = config.raw["llm"]
+    name = llm["provider"]
+    provider = PROVIDERS[name]
+    if name != "anthropic":  # a project file can choose it, so never choose silently
+        print(f"model provider: {name}", file=sys.stderr)
+    retries = {
+        "max_retries": config.gateway_max_retries,
+        "base_backoff_seconds": config.gateway_base_backoff_seconds,
+        "max_backoff_seconds": config.gateway_max_backoff_seconds,
+    }
+    if provider.kind == "anthropic":
+        api_key = os.environ.get(config.api_key_env)
+        if not api_key:
+            raise SystemExit(
+                f"{config.api_key_env} is not set. Set it, or pick another provider, "
+                "for example: --provider claude-code or --provider ollama"
+            )
+        return AnthropicGateway(api_key=api_key, **retries)
+
+    if not all(config.raw["models"].values()):
+        raise SystemExit(f"{name} has no default model: pass --model (or set llm.model)")
+    try:
+        if provider.kind == "claude_code":
+            return ClaudeCodeGateway(timeout_seconds=llm["timeout_seconds"])
+        base_url, key = resolve_endpoint(name, provider, llm["base_url"])
+    except ProviderConfigError as exc:
+        raise SystemExit(str(exc)) from exc
+    if provider.kind == "ollama":
+        return OllamaGateway(
+            base_url, max_context_tokens=llm["max_context_tokens"], timeout_seconds=llm["timeout_seconds"], **retries
+        )
+    return OpenAICompatibleGateway(
+        base_url, key, token_field=provider.token_field, timeout_seconds=llm["timeout_seconds"], **retries
+    )
 
 
 def _memory_db_path(project_root: Path) -> Path:
@@ -583,7 +622,7 @@ def _build_harness(config: Config, log: AuditLog, budget=None) -> SkillsApiHarne
 
 
 def _harness_for(config: Config, gateway: ModelGateway, project_root: Path) -> SkillsApiHarness | None:
-    if not config.get("testing", "skills_api_harness"):
+    if not config.get("testing", "skills_api_harness") or config.raw["llm"]["provider"] != "anthropic":
         return None
     return _build_harness(config, _build_audit_log(config, project_root), getattr(gateway, "budget", None))
 
@@ -734,8 +773,10 @@ def _discover(args: argparse.Namespace, config: Config, project_root: Path) -> l
 
 
 def _build_audit_log(config: Config, project_root: Path) -> AuditLog:
-    signing_key = SigningKeyStore().load_or_create(project_root)
+    store = SigningKeyStore()
+    signing_key = store.load_or_create(project_root)
     return AuditLog(
+        anchor_path=store.anchor_path(project_root),
         log_path=project_root / config.raw["logging"]["log_path"],
         hashtail_path=project_root / ".skillimprover" / "log.jsonl.hashtail",
         signing_key=signing_key,
@@ -784,7 +825,7 @@ def _run_audit_command(args: argparse.Namespace) -> int:
 
     results = runner.run(_discover(args, config, project_root))
     print(TextReportFormatter().format(results))
-    return 0
+    return 1 if any(r.error or r.research_error or r.propose_test_error for r in results) else 0
 
 
 def _run_horizon_scan_command(args: argparse.Namespace) -> int:
@@ -804,7 +845,7 @@ def _run_horizon_scan_command(args: argparse.Namespace) -> int:
 
     results = runner.run(_discover(args, config, project_root))
     print(TextReportFormatter().format(results))
-    return 0
+    return 1 if any(r.error or r.research_error or r.propose_test_error for r in results) else 0
 
 
 def _build_approval_stage() -> ApprovalStage:
@@ -875,9 +916,11 @@ def _run_apply_command(args: argparse.Namespace) -> int:
     if mode != "dry_run":
         _commit_hashtail(config, project_root)
     print(TextReportFormatter().format_change_outcomes(outcomes))
+    for note in apply_runner.notes:
+        print(printable(note))
     for error in apply_runner.errors:
-        print(f"error: {error}")
-    return 0
+        print(printable(f"error: {error}"))
+    return 1 if apply_runner.errors else 0
 
 
 def _skills_depending_on(paths: list[Path], newly_released: list[str], ingest: IngestStage | None = None) -> list[Path]:
@@ -912,7 +955,8 @@ def _run_triggers_check_releases_command(args: argparse.Namespace) -> int:
         return 0
 
     watermarks = ReleaseWatermarkStore(project_root / ".skillimprover" / "release_watermarks.json")
-    newly_released = ReleaseWatchStage(PyPiReleaseChecker(), watermarks).check(watched)
+    release_watch = ReleaseWatchStage(PyPiReleaseChecker(), watermarks)
+    newly_released = release_watch.check(watched, defer=True)
     if not newly_released:
         print("no new releases detected for any watched dependency")
         return 0
@@ -921,6 +965,7 @@ def _run_triggers_check_releases_command(args: argparse.Namespace) -> int:
     all_paths = _discover(args, config, project_root)
     affected_paths = _skills_depending_on(all_paths, newly_released, _build_ingest(config, project_root))
     if not affected_paths:
+        release_watch.commit()
         print("no discovered skill declares a dependency on any newly-released library")
         return 0
 
@@ -933,8 +978,15 @@ def _run_triggers_check_releases_command(args: argparse.Namespace) -> int:
     if mode != "dry_run":
         _commit_hashtail(config, project_root)
     print(TextReportFormatter().format_change_outcomes(outcomes))
+    for note in apply_runner.notes:
+        print(printable(note))
     for error in apply_runner.errors:
-        print(f"error: {error}")
+        print(printable(f"error: {error}"))
+    if apply_runner.errors:
+        return 1  # the releases stay new, so the next run tries again
+    waiting = mode != "pull_request" and any(o.state == ChangeState.AWAITING_APPROVAL.value for o in outcomes)
+    if mode != "dry_run" and not waiting:
+        release_watch.commit()
     return 0
 
 
@@ -1004,16 +1056,31 @@ def _build_parser() -> argparse.ArgumentParser:
     check_releases_parser.set_defaults(handler=_run_triggers_check_releases_command)
 
     # Imported here: these modules build on this one.
-    from skillimprover import cli_continuous, cli_delivery, cli_memory, cli_policy, cli_sources
+    from skillimprover import cli_continuous, cli_delivery, cli_lint, cli_memory, cli_policy, cli_sources
 
-    for module in (cli_continuous, cli_memory, cli_delivery, cli_sources, cli_policy):
+    for module in (cli_continuous, cli_memory, cli_delivery, cli_sources, cli_policy, cli_lint):
         module.register(subparsers)
+    _add_provider_flags(subparsers)
     return parser
+
+
+def _add_provider_flags(subparsers) -> None:
+    for parser in subparsers.choices.values():
+        nested = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        if nested:
+            _add_provider_flags(nested[0])
+            continue
+        parser.add_argument("--provider", choices=list(PROVIDERS), help="which service runs the models")
+        parser.add_argument("--model", help="model name, used for writing, judging and test generation")
+        parser.add_argument("--base-url", help="endpoint, for a self-hosted or proxied model")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    for name in ("provider", "model", "base_url"):
+        if getattr(args, name, None):
+            os.environ[f"SKILLIMP_{name.upper()}"] = getattr(args, name)
     _sweep_leftover_uploads(args)
     return args.handler(args)
 

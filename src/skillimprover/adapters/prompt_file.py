@@ -4,10 +4,9 @@ rewrite-whole-file write-back (plan.md §4's format-adapter table, row 2)."""
 from __future__ import annotations
 
 import hashlib
-import os
 from pathlib import Path
 
-from skillimprover.adapters import FormatAdapter, parse_markdown_sections, render_sections
+from skillimprover.adapters import FormatAdapter, atomic_write, parse_markdown_sections, render_sections
 from skillimprover.models import IngestStatus, ProposedDiff, SkillModel, SourceInfo
 
 
@@ -43,15 +42,10 @@ class PromptFileAdapter(FormatAdapter):
         )
 
     def write(self, skill: SkillModel, diff: ProposedDiff) -> None:
-        self._atomic_write(skill.source.path, render_sections(skill, diff.new_text_by_section))
+        newline = "\n" if skill.source.path.read_text(encoding="utf-8").endswith("\n") else ""
+        atomic_write(skill.source.path, render_sections(skill, diff.new_text_by_section).rstrip("\n") + newline)
 
     def write_full(self, skill: SkillModel, target_path: Path) -> None:
         target_path = Path(target_path)
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        self._atomic_write(target_path, render_sections(skill))
-
-    @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
-        temp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-        temp_path.write_text(content, encoding="utf-8")
-        os.replace(temp_path, path)
+        atomic_write(target_path, render_sections(skill))

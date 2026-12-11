@@ -77,6 +77,7 @@ class ApplyRunner:
         self._verify_log = verify_log
         self._cache_dir = cache_dir
         self.errors: list[str] = []
+        self.notes: list[str] = []
 
     def run(self, paths: list[Path]) -> list[ChangeOutcome]:
         outcomes: list[ChangeOutcome] = []
@@ -85,6 +86,7 @@ class ApplyRunner:
             error = result.error or result.research_error or result.propose_test_error
             if error:
                 self.errors.append(f"{path}: {error}")
+            self.notes.extend(f"{path}: no edit proposed for: {detail}" for detail in getattr(result, "no_edit", []))
             outcomes.extend(handled)
         return outcomes
 
@@ -103,11 +105,21 @@ class ApplyRunner:
                 if result.error or not result.skill:
                     return result, []
                 self._record_run(result)
-                return result, [
-                    self._handle_one(result, proposal, research)
-                    for proposal, research in zip(result.proposals, result.research_results)
-                    if proposal is not None
-                ]
+                handled: list[ChangeOutcome] = []
+                written = False  # an uncommitted edit blocks every later one to the same file
+                for proposal, research in zip(result.proposals, result.research_results):
+                    if proposal is None:
+                        continue
+                    if written:
+                        handled.append(ChangeOutcome(
+                            result.skill, proposal.diff, proposal.test_result, ChangeState.AWAITING_APPROVAL.value,
+                            detail="not asked yet: commit the change just applied, then run apply again",
+                        ))
+                        continue
+                    handled.append(self._handle_one(result, proposal, research))
+                    written = (self._mode in ("review", "policy") and result.skill.source.kind != "git_repo"
+                               and handled[-1].state in _LIVE)
+                return result, handled
         except LockWaitTimeout as exc:
             return SkillAuditResult(path=path, error=str(exc)), []
 
@@ -161,7 +173,7 @@ class ApplyRunner:
         handled = ChangeOutcome(skill, diff, test_result, applied.state.value, change_id, apply_outcome=applied)
         if applied.state is ChangeState.POST_APPLY_CHECK and self._deliverer:
             handled.state, handled.detail = self._deliverer.after_apply(change_id, applied.skill, skill)
-        if handled.state == ChangeState.ROLLED_BACK.value:
+        if handled.state in (ChangeState.ROLLED_BACK.value, ChangeState.FAILED.value):
             self._memory.retract_approval(skill.skill_id, diff.shape())
         self._write_changelog(handled)
         return handled
@@ -186,7 +198,10 @@ class ApplyRunner:
             if decision.request_changes and revision < _MAX_REVISIONS:
                 if self._journal:
                     self._journal.event(skill, "proposed", change_id=change_id, detail=f"changes requested: {decision.reason}")
-                outcome = self._audit_runner.repropose(result, research, decision.reason or "")
+                revised = self._audit_runner.repropose(result, research, decision.reason or "")
+                if revised is None:
+                    print("The model produced no different edit; showing the same one again.")
+                outcome = revised or outcome
                 continue
             if decision.request_changes:
                 decision = ApprovalDecision(False, decision.actor, decision.at, decision.risk_level, "revision limit reached")

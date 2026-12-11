@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import yaml
+
+from skillimprover.providers import PROVIDERS
 
 _DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.default.yaml"
 
@@ -17,6 +20,23 @@ def _deep_merge(base: dict, override: dict) -> dict:
         else:
             merged[key] = value
     return merged
+
+
+def _select_models(data: dict, overrides: dict) -> None:
+    """Environment (or the CLI flags, which set it) beats the project file.
+    The packaged model names are Claude's, so another provider gets its own."""
+    llm = data["llm"]
+    llm["provider"] = os.environ.get("SKILLIMP_PROVIDER") or llm["provider"]
+    llm["model"] = os.environ.get("SKILLIMP_MODEL") or llm["model"]
+    provider = PROVIDERS.get(llm["provider"])
+    if provider is None:
+        raise SystemExit(f"unknown llm.provider {llm['provider']!r}; choose one of: {', '.join(PROVIDERS)}")
+    for role in data["models"]:
+        if llm["model"]:
+            data["models"][role] = llm["model"]
+        elif llm["provider"] != "anthropic" and role not in (overrides.get("models") or {}):
+            stronger = llm["provider"] == "claude-code" and role != "writer"
+            data["models"][role] = "opus" if stronger else provider.model
 
 
 class Config:
@@ -206,10 +226,10 @@ class ConfigLoader:
     def load(self, project_root: Path) -> Config:
         defaults = self._read_yaml(self._default_config_path)
         project_config_path = project_root / ".skillimprover" / "config.yaml"
-        if project_config_path.is_file():
-            overrides = self._read_yaml(project_config_path)
-            return Config(_deep_merge(defaults, overrides))
-        return Config(defaults)
+        overrides = self._read_yaml(project_config_path) if project_config_path.is_file() else {}
+        data = _deep_merge(defaults, overrides)
+        _select_models(data, overrides)
+        return Config(data)
 
     @staticmethod
     def _read_yaml(path: Path) -> dict:

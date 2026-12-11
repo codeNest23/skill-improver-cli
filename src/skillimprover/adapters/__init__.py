@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import stat
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -10,6 +12,7 @@ from skillimprover.models import BodySection, ProposedDiff, SkillModel
 
 _HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
 _SLUG_INVALID_CHARS = re.compile(r"[^a-z0-9]+")
+_FENCE_PATTERN = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 
 
 class FormatAdapter(ABC):
@@ -60,28 +63,66 @@ def slugify_heading(heading: str, *, used: set[str]) -> str:
     return slug
 
 
+def _headings(lines: list[str]) -> dict[int, str]:
+    """{line index: title}, skipping fenced code, where `# ...` is a comment."""
+    found: dict[int, str] = {}
+    fence = None
+    for i, line in enumerate(lines):
+        marker = _FENCE_PATTERN.match(line)
+        if fence is None:
+            if marker:
+                fence = marker.group(1)
+            elif heading := _HEADING_PATTERN.match(line):
+                found[i] = heading.group(2)
+        elif marker and marker.group(1).startswith(fence) and not line.strip().lstrip(fence[0]):
+            fence = None
+    return found
+
+
+def is_safe_name(name: str) -> bool:
+    """A skill's name comes from the file being audited and ends up in paths."""
+    return bool(name) and not name.startswith((".", "~")) and not any(c in name for c in "/\\\0\r\n")
+
+
+def atomic_write(path: Path, content: str) -> None:
+    """Temp file plus rename, keeping what a plain rename would lose: a symlink
+    stays a link, and the file keeps its permissions and CRLF line endings."""
+    target = Path(path).resolve()
+    mode = None
+    if target.is_file():
+        mode = stat.S_IMODE(target.stat().st_mode)
+        existing = target.read_bytes()
+        if existing.count(b"\r\n") * 2 > existing.count(b"\n"):  # a CRLF file, not one stray line
+            content = content.replace("\r\n", "\n").replace("\n", "\r\n")
+    temp_path = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    temp_path.write_bytes(content.encode("utf-8"))
+    if mode is not None:
+        os.chmod(temp_path, mode)
+    os.replace(temp_path, target)
+
+
 def parse_markdown_sections(body_text: str) -> list[BodySection]:
     """Splits `body_text` into BodySection entries at each markdown
     heading, 1-indexed inclusive line_range (plan.md §4's
     `body_sections[].id`/`.line_range`). Shared by every format whose
     body is markdown with headings — currently SKILL.md and
     system-prompt files."""
-    lines = body_text.splitlines()
+    lines = body_text.split("\n")  # splitlines() would also break, and so rewrite, at form feeds and the like
+    if lines[-1] == "":
+        lines.pop()
     sections: list[BodySection] = []
     used_ids: set[str] = set()
     heading_starts: list[tuple[int, str | None]] = []
 
-    first_heading_line = next((i for i, line in enumerate(lines) if _HEADING_PATTERN.match(line)), None)
+    headings = _headings(lines)
+    first_heading_line = min(headings, default=None)
     if first_heading_line is None:
         if body_text.strip():
             heading_starts.append((1, None))
     else:
         if any(line.strip() for line in lines[:first_heading_line]):
             heading_starts.append((1, None))
-        for i, line in enumerate(lines):
-            heading_match = _HEADING_PATTERN.match(line)
-            if heading_match:
-                heading_starts.append((i + 1, heading_match.group(2)))
+        heading_starts.extend((i + 1, title) for i, title in headings.items())
 
     for idx, (start, heading) in enumerate(heading_starts):
         end = heading_starts[idx + 1][0] - 1 if idx + 1 < len(heading_starts) else len(lines)

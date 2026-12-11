@@ -38,6 +38,14 @@ feedback:
   window_days: 30
   redact_before_log: true
 
+llm:                                  # which service runs the models (also --provider / --model / --base-url)
+  provider: anthropic                 # anthropic | claude-code | ollama | openai | nvidia | bedrock | azure |
+                                      # gemini | groq | openrouter | openai-compatible
+  model: null                         # one model for all three roles; null = the provider's default
+  base_url: null                      # only the provider's own host or localhost; elsewhere use --base-url
+  timeout_seconds: 600
+  max_context_tokens: 32768           # Ollama only
+
 models:
   writer: claude-sonnet-5-5
   judge: claude-opus-5-5
@@ -46,7 +54,7 @@ models:
 research:
   source_priority: [security_advisories, official_docs, changelogs, papers, blogs]
   max_sources_per_finding: 5
-  trusted_domains: {}
+  trusted_domains: {}   # name: [example.com/docs]; "*.example.com" also allows its subdomains
 
 testing:
   held_out_ratio: 0.3

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from skillimprover import git_utils
-from skillimprover.adapters import FormatAdapter
+from skillimprover.adapters import FormatAdapter, render_sections
 from skillimprover.budget import BudgetExceededError
 from skillimprover.gateway import GatewayError
 from skillimprover.git_utils import GitError
@@ -63,11 +63,10 @@ def verify_post_apply(
     if written_skill.ingest_status.value != "ok" and (old_skill.ingest_status.value == "ok" or new_warnings):
         return "re-parsed artifact is UNVERIFIED (malformed write-back)"
 
-    sections_by_id = {s.id: s for s in written_skill.body_sections}
-    for section_id, expected_text in diff.new_text_by_section.items():
-        actual = sections_by_id.get(section_id)
-        if actual is None or actual.text != expected_text:
-            return f"section '{section_id}' does not match what Apply intended to write"
+    # The whole body, not section by section: an edit that adds a heading changes the section ids.
+    intended = render_sections(old_skill, diff.new_text_by_section)
+    if render_sections(written_skill).strip("\n") != intended.strip("\n"):
+        return "the written body does not match what Apply intended to write"
 
     if held_out_test is not None:
         try:
@@ -76,6 +75,8 @@ def verify_post_apply(
             return f"held-out re-run could not complete: run budget exhausted ({exc})"
         except GatewayError as exc:
             return f"held-out re-run could not complete: gateway error ({exc})"
+        except Exception as exc:  # noqa: BLE001 — the file is already written; an unknown failure must revert it
+            return f"held-out re-run could not complete: {type(exc).__name__}: {exc}"
         if new_score < old_score:
             return f"held-out re-run against the real artifact scored worse (old={old_score:.2f}, new={new_score:.2f})"
     return None
@@ -110,6 +111,9 @@ class ApplyStage:
         if not diff.touched_sections_valid:
             return self._fail(machine, entries, change_id, skill, FailureReason.CONFLICT, "hunk leaked outside touched_sections")
 
+        if git_utils.leaves_its_repository(skill.source.file):
+            return self._fail(machine, entries, change_id, skill, FailureReason.CONFLICT, "the skill file links outside its repository")
+
         repo_root = git_utils.find_repo_root(skill.source.file)
         if repo_root is None:
             return self._fail(machine, entries, change_id, skill, FailureReason.NOT_IN_GIT_REPO, "no git repo found — nothing to roll back to")
@@ -134,19 +138,22 @@ class ApplyStage:
 
         base_branch = None
         if skill.source.kind == "git_repo":
-            base_branch = git_utils.current_branch(repo_root)
+            base_branch = git_utils.current_position(repo_root)
             try:
-                git_utils.create_branch(repo_root, f"skillimp/{skill.name}-{change_id[-8:]}")
+                git_utils.create_branch(repo_root, f"skillimp/{git_utils.branch_slug(skill.name)}-{change_id[-8:]}")
             except GitError as exc:
                 return self._fail(machine, entries, change_id, skill, FailureReason.ADAPTER_WRITE_ERROR, str(exc))
 
         try:
             self._adapter.write(fresh_skill, diff)
-        except OSError:
-            self._log.append(self._entry(change_id, skill, state="failed", reason=FailureReason.ADAPTER_WRITE_ERROR.value, actor=approval.actor))
+            written_skill = self._ingest.reread(skill)
+        except Exception as exc:  # noqa: BLE001 — whatever failed, the file goes back
+            git_utils.checkout_head(repo_root, skill.source.file)
+            if base_branch is not None:
+                git_utils.checkout_branch(repo_root, base_branch)
+            entries.append(self._log.append(self._entry(change_id, skill, state="failed", reason=FailureReason.ADAPTER_WRITE_ERROR.value, detail=str(exc), actor=approval.actor)))
             return ApplyOutcome(state=ChangeState.FAILED, reason=FailureReason.ADAPTER_WRITE_ERROR, log_entries=entries)
 
-        written_skill = self._ingest.reread(skill)
         machine.transition(ChangeState.APPLIED)
         confirmation = self._log.append(
             self._entry(
@@ -158,7 +165,12 @@ class ApplyStage:
         outcome = self._post_apply_verify(machine, entries, change_id, skill, written_skill, diff, repo_root, held_out_test)
         if base_branch is not None:
             if outcome.state is ChangeState.POST_APPLY_CHECK:
-                git_utils.commit_all(repo_root, f"skillimp: {diff.reason}")
+                try:
+                    git_utils.commit_paths(repo_root, [skill.source.file], f"skillimp: {diff.reason}")
+                except GitError as exc:  # a hook, or no identity: leave nothing staged and go back
+                    git_utils.checkout_head(repo_root, skill.source.file)
+                    entries.append(self._log.append(self._entry(change_id, skill, state="rolled_back", reason=f"commit refused: {exc}")))
+                    outcome = ApplyOutcome(state=ChangeState.ROLLED_BACK, reason=FailureReason.ADAPTER_WRITE_ERROR, log_entries=entries)
             if outcome.state is not ChangeState.ROLLBACK_FAILED:
                 git_utils.checkout_branch(repo_root, base_branch)
         return outcome

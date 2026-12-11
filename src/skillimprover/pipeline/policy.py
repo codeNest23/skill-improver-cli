@@ -18,8 +18,12 @@ from skillimprover.pipeline.guards import auto_apply_blockers, tier_at_least
 from skillimprover.pipeline.log import AuditLog
 
 
+# Everything that decides what gets approved: loosening any of it needs a person.
+PINNED = ("autonomy", "security", "quality_guards", "testing", "delivery", "research", "models", "llm")
+
+
 def policy_hash(config_data: dict) -> str:
-    pinned = {key: config_data.get(key) for key in ("autonomy", "security")}
+    pinned = {key: config_data.get(key) for key in PINNED}
     return hashlib.sha256(json.dumps(pinned, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
@@ -33,7 +37,7 @@ def drift(config_data: dict, log: AuditLog) -> str | None:
     if approved is None:
         return "no policy has been approved — run `skillimp policy approve`"
     if approved.get("policy_hash") != policy_hash(config_data):
-        return "policy drift: autonomy/security settings changed since they were approved"
+        return "policy drift: settings that control approval changed since they were approved"
     return None
 
 
@@ -52,6 +56,7 @@ class PolicyEngine:
     ) -> ApprovalDecision | None:
         """An approval if a rule matches, else None: this engine never rejects."""
         risk = ApprovalStage.floor_risk_level(diff, result)
+        evidence = [evidence[i] for i in diff.evidence_ids if 0 <= i < len(evidence)]  # only what the edit cites
         problem = drift(self._data, self._log) or (None if self._log.verify().ok else "the audit log is untrusted")
         body_lines = sum(len(s.text.splitlines()) for s in diff.apply_to(skill).body_sections)
         self.last_blockers = [problem] if problem else auto_apply_blockers(
