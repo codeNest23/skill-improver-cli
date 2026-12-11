@@ -14,7 +14,7 @@ from skillimprover.adapters.dispatch import FormatDispatcher
 from skillimprover.config import ConfigLoader
 from skillimprover.locks import FileLock
 from skillimprover.models import PullRequestState
-from skillimprover.pipeline.feedback import redact
+from skillimprover.redaction import redact
 from skillimprover.state_machine import ChangeState
 
 

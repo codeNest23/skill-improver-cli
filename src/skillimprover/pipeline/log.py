@@ -17,6 +17,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from skillimprover import signing
 from skillimprover.locks import FileLock
@@ -72,6 +73,9 @@ class AuditLog:
             entries = self.read_all()
         except ValueError:
             return LogVerifyResult(ok=False, broken_at=0, reason="a line is not valid JSON")
+        return self._verify_entries(entries)
+
+    def _verify_entries(self, entries: list[dict]) -> LogVerifyResult:
         if self._tail_disagrees(self._read_anchor(), entries[-1] if entries else None):
             reason = f"entries were removed (compare {self._anchor_path}; delete it to start over)"
             return LogVerifyResult(ok=False, broken_at=len(entries), reason=reason, entry_count=len(entries))
@@ -106,6 +110,38 @@ class AuditLog:
             elif change_id in pending and entry.get("state") == "failed":
                 pending.pop(change_id, None)
         return list(pending.values())
+
+    def rewrite(self, clean: Callable[[dict], dict], *, record: dict) -> int | None:
+        """The one exception to append-only, for removing something that must not
+        have been kept. The chain has to be intact first, so this cannot be used
+        to sign a forged entry, and it ends by saying that it happened. Returns
+        how many entries changed, or None if the log is not trusted."""
+        if not self._log_path.is_file():
+            return 0 if self.verify().ok else None
+        with self._lock():  # what is checked is what gets signed again
+            try:
+                with self._log_path.open(encoding="utf-8") as handle:
+                    entries = [json.loads(line) for line in handle if line.strip()]
+            except ValueError:
+                return None
+            if not self._verify_entries(entries).ok:
+                return None
+            old_tail = entries[-1]["hash"] if entries else _GENESIS_HASH
+            prev_hash, changed, lines = _GENESIS_HASH, 0, []
+            for entry in entries:
+                body = {k: v for k, v in entry.items() if k not in ("hash", "mac", "prev_hash")}
+                cleaned = clean(dict(body))
+                changed += cleaned != body
+                cleaned["prev_hash"] = prev_hash
+                prev_hash = self._compute_hash(prev_hash, cleaned)
+                cleaned["hash"], cleaned["mac"] = prev_hash, signing.sign(self._signing_key, prev_hash)
+                lines.append(json.dumps(cleaned, sort_keys=True) + "\n")
+            temp_path = self._log_path.with_name(f".{self._log_path.name}.tmp-{os.getpid()}")
+            temp_path.write_text("".join(lines), encoding="utf-8")
+            os.replace(temp_path, self._log_path)
+            self._write_hashtail(prev_hash)
+        self.append({**record, "state": "log_redacted", "previous_tail": old_tail, "entries_changed": changed})
+        return changed
 
     def find_unchecked_applies(self) -> list[dict]:
         """Edits written to disk whose check never finished: a killed process or

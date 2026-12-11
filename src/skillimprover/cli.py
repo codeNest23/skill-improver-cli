@@ -1088,6 +1088,9 @@ def _build_parser() -> argparse.ArgumentParser:
     log_verify_parser = log_subparsers.add_parser("verify", help="verify the hash+MAC chain and list unconfirmed applies")
     log_verify_parser.add_argument("--project-root", default=".", help="project root (default: current directory)")
     log_verify_parser.set_defaults(handler=_run_log_verify_command)
+    from skillimprover import cli_redact  # imported here: it builds on this module
+
+    cli_redact.register(log_subparsers)
 
     triggers_parser = subparsers.add_parser("triggers", help="out-of-band trigger checks (plan.md §12 P6)")
     triggers_subparsers = triggers_parser.add_subparsers(dest="triggers_command", required=True)

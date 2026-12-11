@@ -11,6 +11,8 @@ from skillimprover.cli_common import Session, add_command
 from skillimprover.git_utils import current_user_identity
 from skillimprover.pipeline.journal import decisions
 from skillimprover.pipeline.monitor import MonitorStore, Trigger, TriggerKind
+from skillimprover.redaction import redact
+from skillimprover.terminal import printable
 
 
 def _run_rebuild(args: argparse.Namespace) -> int:
@@ -34,6 +36,8 @@ def _run_note(args: argparse.Namespace) -> int:
     skill = session.skill_named(args.skill)
     memory = cli._build_memory(session.config, session.root)
     now = datetime.now(timezone.utc).isoformat()
+    if session.config.get("feedback", "redact_before_log"):
+        args.note = redact(args.note)  # removing a note matches the same way
     cli._build_audit_log(session.config, session.root).append({
         "state": "user_note_removed" if args.remove else "user_note", "skill": skill.name, "skill_id": skill.skill_id,
         "note": args.note, "ts": now, "actor": {"type": "human", "id": current_user_identity()},
@@ -43,6 +47,7 @@ def _run_note(args: argparse.Namespace) -> int:
     else:
         memory.record_note(skill.skill_id, args.note, now)
     print("note removed" if args.remove else "noted; audit and propose will treat it as a standing constraint")
+    print(printable(f"stored as: {args.note}"))
     return 0
 
 

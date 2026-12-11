@@ -55,6 +55,51 @@ _RISKY = (
 )
 
 
+_INLINE_CODE = re.compile(r"`+([^`\n]+)`+")
+def code_in(body: str) -> list[str]:
+    """Everything an agent might run as written: fenced and indented blocks,
+    inline code and shell prompt lines."""
+    found, fence = [], None
+    for line in body.split("\n"):
+        stripped = line.strip()
+        marker = stripped[:3] if stripped.startswith(("```", "~~~")) else None
+        if marker and fence in (None, marker):
+            fence = None if fence else marker
+            found.append(stripped)
+        elif fence or line.startswith(("    ", "\t")) or stripped.startswith("$ "):
+            found.append(line)
+        else:
+            found.extend(_INLINE_CODE.findall(line))
+    return found
+
+
+def only_versions_changed(old_body: str, new_body: str, dependencies: list[str]) -> bool:
+    """True if the only differences are higher version numbers for libraries the
+    skill declares. A number on its own can be a limit, a dose or an address."""
+    if not dependencies:
+        return False
+    names = "|".join(sorted(map(re.escape, dependencies), key=len, reverse=True))
+    # "pypdf==3.1", "pypdf@3.1.0" or, in prose, "pypdf v3.1" and "pypdf 3.1.0". A bare
+    # "requests 3" or "requests 0.5" is ordinary English, so it goes to a person.
+    version = re.compile(
+        rf"(?<![\w./-])((?:{names})(?:(?:==|>=|~=|\^|@)v?(?=\d+\.\d)|\s+v(?=\d+\.\d)|\s+(?=\d+\.\d+\.\d)))"
+        r"(\d+(?:\.\d+){1,2})(?![\w/%-]|[.,]\w)",
+        re.IGNORECASE,
+    )
+    old, new = old_body.rstrip("\n").split("\n"), new_body.rstrip("\n").split("\n")
+    if old == new or len(old) != len(new):
+        return False
+    for before, after in zip(old, new):
+        if before == after:
+            continue
+        if "://" in before + after or version.sub("\\1\0", before) != version.sub("\\1\0", after):
+            return False
+        for was, now in zip(version.findall(before), version.findall(after)):
+            if [int(n) for n in now[1].split(".")] < [int(n) for n in was[1].split(".")]:
+                return False
+    return True
+
+
 def risky_additions(old_body: str, new_body: str) -> list[str]:
     """What an edit brings in that a person should look at twice. The writer
     reads web pages, so an instruction planted in one can reach the diff. A
@@ -62,6 +107,9 @@ def risky_additions(old_body: str, new_body: str) -> list[str]:
     old_lines = set(old_body.split("\n"))
     added = "\n".join(line for line in new_body.split("\n") if line not in old_lines)
     flags = [f"adds a new link: {url}" for url in sorted(set(_URL.findall(added)) - set(_URL.findall(old_body)))]
+    # Whatever it looks like: a command written to slip past the patterns below is still code.
+    if code_in(old_body) != code_in(new_body):
+        flags.append("changes code or a command")
     if any(is_hidden(added, i) for i in range(len(added))):
         flags.append("contains invisible characters")
     return flags + [label for label, pattern in _RISKY if pattern.search(added)]
@@ -92,6 +140,11 @@ def auto_apply_blockers(
     if diff.unsupported:
         blockers.append("no evidence is linked")
     blockers.extend(diff.risk_flags)
+    # Any sentence in a skill can be an instruction, so no list of bad ones is enough.
+    if guards.get("auto_apply_scope", "versions") != "any" and not (
+        diff.version_only and diff.change_type is ChangeType.DEPENDENCY_VERSION
+    ):
+        blockers.append("only version-number updates are applied without a person (quality_guards.auto_apply_scope)")
     if not diff.touched_sections_valid:
         blockers.append("edit leaks outside touched_sections")
     if diff.exceeds_size_guard:

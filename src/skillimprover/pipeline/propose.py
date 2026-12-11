@@ -23,7 +23,7 @@ from skillimprover.models import (
     TestCase,
     VersionRecommendation,
 )
-from skillimprover.pipeline.guards import raise_one_tier, risky_additions, touches_own_controls
+from skillimprover.pipeline.guards import only_versions_changed, raise_one_tier, risky_additions, touches_own_controls
 
 _PROPOSE_SCHEMA = {
     "type": "object",
@@ -159,10 +159,9 @@ class ProposeStage:
         ceiling = self._max_diff_lines_structural if change_type is ChangeType.STRUCTURAL else self._max_diff_lines
         exceeds_size_guard = self._diff_line_count(hunk) > ceiling
 
-        flags = risky_additions(
-            "\n".join(s.text for s in skill.body_sections),
-            "\n".join(new_text_by_section.get(s.id, s.text) for s in skill.body_sections),
-        )
+        old_body = "\n".join(s.text for s in skill.body_sections)
+        new_body = "\n".join(new_text_by_section.get(s.id, s.text) for s in skill.body_sections)
+        flags = risky_additions(old_body, new_body)
         if undeclared:
             flags.append(f"changes a section it did not declare: {', '.join(undeclared)}")
         if flags:
@@ -170,6 +169,7 @@ class ProposeStage:
 
         return ProposedDiff(
             risk_flags=tuple(flags),
+            version_only=only_versions_changed(old_body, new_body, [lib.name for lib in skill.dependencies.libraries]),
             sources=tuple((evidence[i].url, evidence[i].claim) for i in evidence_ids),
             finding=finding,
             hunk=hunk,

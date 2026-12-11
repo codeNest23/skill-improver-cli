@@ -15,6 +15,7 @@ from skillimprover.cli_common import Session
 from skillimprover.gateway import GatewayError, ModelGateway
 from skillimprover.git_utils import current_user_identity
 from skillimprover.locks import LockWaitTimeout
+from skillimprover.terminal import printable
 from skillimprover.models import Finding, FindingCategory, MemoryContext, SkillModel
 from skillimprover.pipeline.audit import AuditStage
 from skillimprover.pipeline.feedback import FeedbackLogUntrusted, FeedbackStage
@@ -90,6 +91,7 @@ def _run_feedback_add(args: argparse.Namespace) -> int:
         skill.name, skill.skill_id, args.note, actor_id=current_user_identity(), section=args.section
     )
     print(f"recorded {report['report_id']} for {skill.name}")
+    print(printable(f"stored as: {report['note']}"))
     _report_materialized(feedback, skill)
     return 0
 

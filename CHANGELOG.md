@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+- **Without a person, policy mode now applies only newer versions of dependencies the skill declares**, written
+  as `name==1.2`, `name@1.2.0`, `name v1.2` or `name 1.2.0`. A skill is plain-language
+  instructions, so no list of dangerous commands can be complete. Set `quality_guards.auto_apply_scope: any` for
+  the previous behaviour. An approved policy has to be approved once more.
+- Every edit that changes code (fenced or indented blocks, inline code, prompt lines) is flagged for the approver.
+
+### Added
+- `skillimp log redact [--ask]` removes credentials, addresses and exact text you type from the audit log and the
+  other files under `.skillimprover/`, then re-signs the log and records that it did.
+- Redaction also removes random-looking strings, and `feedback add` and `memory note` print what was stored.
+
 ### Fixed
 - A merged pull request could be recorded as applied when the merge was not in the local checkout.
 - A rare race between processes crashed a run while taking a lock.

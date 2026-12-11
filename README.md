@@ -121,6 +121,7 @@ Notes:
 | `feedback`, `monitor` | Report problems and run what has come due |
 | `horizon-scan` | Look for better approaches in the skill's field |
 | `log verify` | Check the audit log has not been rewritten or cut |
+| `log redact` | Remove a leaked value from what the tool stored (`--ask` for exact text) |
 
 `skillimp <command> --help` lists every option. [plan.md](plan.md) is the original design; not everything in it is built.
 
@@ -137,7 +138,8 @@ It exits 1 on errors and 2 if it found no skill to check.
 - Only a file that git tracks and that has no uncommitted change is written, so there is always something to roll back to.
 - Branches and commits contain the skill file only, never your other work.
 - The frontmatter is carried over exactly as you wrote it.
-- You are warned when an edit adds a link or a shell command, or tested worse.
+- You are warned when an edit changes any code, adds a link, or tested worse.
+- Without a person, policy mode applies only newer versions of dependencies the skill declares.
 - A provider's key goes to that provider's own address; a project's config file cannot redirect it.
 - Claude Code is run with no tools (web search only during research), settings, hooks or MCP servers.
 

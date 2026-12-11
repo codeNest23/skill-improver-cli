@@ -209,7 +209,8 @@ def test_a_change_that_tested_worse_is_never_auto_applied(repo, result):
     skill = SkillMdAdapter().read(repo / "demo")
     guards = config_module.ConfigLoader().load(repo).raw["quality_guards"]
     diff = dataclasses.replace(propose(skill, "steps", "## Steps\nNew.\n"), unsupported=False,
-                               change_type=ChangeType.DESCRIPTION)
+                               change_type=ChangeType.DEPENDENCY_VERSION, version_only=True,
+                               risk_flags=())
 
     def blockers(outcome):
         return auto_apply_blockers(diff, dataclasses.replace(outcome, tests_confirmed=True),

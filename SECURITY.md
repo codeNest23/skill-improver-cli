@@ -19,5 +19,6 @@ A project's `.skillimprover/config.yaml` is read from the directory you run in. 
 ## Known limits
 
 - Prompt injection cannot be fully prevented. Read every diff before approving it.
-- The warnings about links and commands are hints, not a security scan.
+- The warnings about links and commands are hints, not a security scan: a sentence of ordinary prose can be an instruction. That is why policy mode applies only newer versions of declared dependencies unless you widen it.
+- Redaction cannot recognise every secret. A passphrase made of ordinary words looks like words, and of random values with no telling name around them it misses a few in a hundred. Read the "stored as" line; `skillimp log redact --ask` removes exact text. Git history and backups are not touched, so replace anything that leaked.
 - The audit log detects edits and cuts on the machine that wrote it, but someone who can run code as you can read the signing key and change `~/.skillimprover`. On another machine, only the committed hash file and git history can show a cut.

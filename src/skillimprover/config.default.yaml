@@ -75,6 +75,7 @@ quality_guards:
   max_propose_test_iterations: 3
   section_scope_slack_lines: 2
   min_test_coverage_for_auto_apply: 1.0
+  auto_apply_scope: versions   # policy mode: "versions" = only newer versions of declared dependencies; "any" = all
 
 autonomy:
   mode: review            # review | pull_request | policy | dry_run
