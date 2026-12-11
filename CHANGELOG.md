@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+- Several edits can be approved in one `apply` run. A later edit to text an earlier one changed is rewritten
+  against the new text. Each is rolled back on its own, newest first.
+- A finding about when a skill should be used can now change its frontmatter `description`; the rest of the
+  header is left as written. Description changes are never applied without a person.
+
+### Changed
+- Scoring: eight test tasks instead of four to six, each judged in both orders, reported as wins, losses and ties.
+  An improvement is claimed only if a sign test says it is unlikely to be chance. This roughly doubles the model
+  calls per edit.
+
 ### Changed
 - **Without a person, policy mode now applies only newer versions of dependencies the skill declares**, written
   as `name==1.2`, `name@1.2.0`, `name v1.2` or `name 1.2.0`. A skill is plain-language

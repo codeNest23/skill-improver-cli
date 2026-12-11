@@ -53,6 +53,8 @@ class ChangeJournal:
                 "old": result.old_score,
                 "new": result.new_score,
                 "held_out_pass": result.held_out_pass,
+                "wins": result.wins, "losses": result.losses, "ties": result.ties, "verdict": result.verdict,
+                "tests_run": result.tests_run,
                 "coverage_of_touched_sections": result.coverage_of_touched_sections,
             },
         )
@@ -103,7 +105,7 @@ def decisions(entries: list[dict]) -> Iterator[tuple[str, str, str, str, str]]:
                 kind = "note" if state == "user_note" else "note_removed"
                 yield kind, entry["skill_id"], "", entry["note"], entry.get("ts", "")
             continue
-        if state == "tested" and "skill_id" in entry and "test_scores" in entry:
+        if state == "tested" and "skill_id" in entry and "test_scores" in entry and entry["test_scores"].get("tests_run", 1):
             yield "baseline", entry["skill_id"], "", str(entry["test_scores"]["new"]), entry.get("ts", "")
             continue
         if state not in ("approved", "rejected", "rolled_back") or not {"skill_id", "hunk_shape"} <= change.keys():

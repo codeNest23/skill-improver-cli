@@ -6,7 +6,7 @@ import argparse
 from datetime import datetime, timezone
 from pathlib import Path
 
-from skillimprover import cli, git_utils
+from skillimprover import cli, git_utils, snapshots
 from skillimprover.cli_common import Session, add_command
 from skillimprover.models import DeliveryTarget
 from skillimprover.state_machine import ChangeState
@@ -118,12 +118,16 @@ def _run_rollback(args: argparse.Namespace) -> int:
             if skill.content_hash != applied["version_after"]:
                 print(f"{path} has changed since this was applied; revert it by hand")
                 return 1
+            # The content hash covers neither header comments nor a zip's other files.
+            if applied.get("file_sha") and snapshots.file_hash(path) != applied["file_sha"]:
+                print(f"{path} has changed since this was applied; revert it by hand")
+                return 1
             if repo is None or git_utils.is_working_tree_clean(repo, path):
                 print(f"{path} is already committed. Revert that commit yourself (git revert <commit>), then run this again.")
                 return 1
         try:
             if not retry:
-                git_utils.checkout_head(repo, path)
+                snapshots.restore(log.state_dir, args.change_id, path)
             results = _deliverer(session).rollback_targets(
                 session.ingest.ingest(path), list(DeliveryTarget), version=applied["version_after"]
             )

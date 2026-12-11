@@ -200,7 +200,7 @@ class ProposeTestLoop:
             result = dataclasses.replace(
                 result,
                 advisory_only=finding.category is FindingCategory.FEEDBACK or self._is_subjective(skill),
-                regression_vs_history=best_ever is not None and result.new_score < best_ever,
+                regression_vs_history=bool(result.tests_run) and best_ever is not None and result.new_score < best_ever,
             )
             if best is None or result.new_score > best[1].new_score:
                 best = (diff, result)
@@ -432,6 +432,7 @@ class TextReportFormatter:
             f" — {diff.reason}",
             f"    test: old={result.old_score:.2f} new={result.new_score:.2f} "
             f"held_out_pass={result.held_out_pass} coverage={result.coverage_of_touched_sections:.2f}",
+            f"    tasks: {result.wins} better, {result.losses} worse, {result.ties} same (verdict: {result.verdict})",
         ]
         lines.extend(f"    warning: this edit {flag}" for flag in diff.risk_flags)
         lines.extend(f"      {line}" for line in diff.hunk.splitlines())
@@ -620,6 +621,7 @@ def _build_deliverer(config: Config, project_root: Path, log: AuditLog) -> Deliv
         project_root, _build_journal(config, log), InstallsTracker(project_root / ".skillimprover" / "installs.json", log),
         SkillMdAdapter(), config.get("delivery", "default_targets"),
         api_client=api_client if os.environ.get(config.api_key_env) else None,
+        state_dir=log.state_dir,
     )
 
 

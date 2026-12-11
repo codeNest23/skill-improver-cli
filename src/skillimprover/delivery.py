@@ -7,7 +7,7 @@ import dataclasses
 from datetime import datetime, timezone
 from pathlib import Path
 
-from skillimprover import git_utils
+from skillimprover import git_utils, snapshots
 from skillimprover.adapters import FormatAdapter, is_safe_name
 from skillimprover.adapters.zip import ZipAdapter
 from skillimprover.models import DeliveryResult, DeliveryStatus, DeliveryTarget, InstallRecord, SkillModel
@@ -31,8 +31,10 @@ _PACKAGE_ONLY = (*_LOCAL, DeliveryTarget.CLAUDE_AI, DeliveryTarget.CLAUDE_API)
 
 class Deliverer:
     def __init__(self, project_root: Path, journal, installs: InstallsTracker, format_adapter: FormatAdapter,
-                 targets: list[str], *, api_client=None, global_skills_dir: Path | None = None):
+                 targets: list[str], *, api_client=None, global_skills_dir: Path | None = None,
+                 state_dir: Path | None = None):
         self._root = project_root
+        self._state_dir = state_dir or project_root / ".skillimprover"  # where the saved copies are
         self._journal = journal
         self._installs = installs
         self._format_adapter = format_adapter
@@ -69,8 +71,7 @@ class Deliverer:
 
         self._journal.event(skill, "delivery_failed", change_id=change_id, detail=detail)
         try:
-            source = skill.source.file
-            git_utils.checkout_head(git_utils.find_repo_root(source), source)
+            snapshots.restore(self._state_dir, change_id, skill.source.file)
             self.rollback_targets(previous, [DeliveryTarget(t) for t in delivered])
         except (git_utils.GitError, OSError) as exc:
             self._journal.event(skill, "rollback_failed", change_id=change_id, detail=str(exc))

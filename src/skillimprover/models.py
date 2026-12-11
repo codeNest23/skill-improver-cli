@@ -13,6 +13,7 @@ reshape it.
 
 from __future__ import annotations
 
+
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -266,6 +267,7 @@ class ProposedDiff:
     sources: tuple = ()  # (url, what the model says it says) for each piece of evidence cited
     version_only: bool = False  # nothing but version numbers or dates differs
     source_check: str | None = None  # confirmed | missing | unreadable; None = not checked
+    new_description: str | None = None  # the frontmatter description, if the edit changes it
 
     def apply_to(self, skill: "SkillModel") -> "SkillModel":
         """A scratch, in-memory copy of `skill` with `new_text_by_section`
@@ -288,7 +290,7 @@ class ProposedDiff:
             name=skill.name,
             format=skill.format,
             source=skill.source,
-            description=skill.description,
+            description=self.new_description if self.new_description is not None else skill.description,
             triggers=skill.triggers,
             tools_allowed=skill.tools_allowed,
             dependencies=skill.dependencies,
@@ -310,7 +312,10 @@ class ProposedDiff:
         CLI invocations, since Propose/Test re-running on a later
         invocation is not guaranteed to produce byte-identical output
         for "the same" underlying finding."""
-        return f"{','.join(sorted(self.touched_sections))}:{self.change_type.value}"
+        base = f"{','.join(sorted(self.touched_sections))}:{self.change_type.value}"
+        # One marker, not a hash of the wording: a later run words it differently, and
+        # two open pull requests for one line would conflict.
+        return base if self.new_description is None else f"{base}:frontmatter"
 
 
 @dataclass(frozen=True)
@@ -341,6 +346,10 @@ class TestResult:
     samples: tuple = ()  # (task, old output, new output) — shown side by side when scores are advisory
     advisory_only: bool = False  # plan.md §8: subjective skill or feedback finding
     tests_run: int = 0
+    wins: int = 0  # tasks the new text did better on, judged in both orders
+    losses: int = 0
+    ties: int = 0
+    verdict: str = "not shown"  # better | worse | not shown
     regression_vs_history: bool = False  # worse than the best score this skill has had
     tests_confirmed: bool = False  # a person confirmed the tests these scores came from
 

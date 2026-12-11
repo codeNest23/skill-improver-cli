@@ -23,7 +23,7 @@ Runs on **free local models** (Ollama), your **Claude Code** sign-in, or the Ant
 - Reads `SKILL.md` skills, zipped skills, prompt files, and marked sections of `CLAUDE.md` / `AGENTS.md`
 - Lints skills against the [Agent Skills specification](https://agentskills.io/specification), offline and free
 - Audits for drift, then researches each finding on the web
-- Proposes small diffs and compares old and new on test tasks
+- Proposes small diffs to the text or the `description`, and compares old and new on test tasks
 - Applies only approved changes, with rollback
 - Keeps a tamper-evident log and a changelog for each skill
 
@@ -67,7 +67,7 @@ skillimp apply path/to/skill --provider ollama --dry-run
 skillimp apply path/to/skill --provider ollama
 ```
 
-After an edit is applied, commit it and run `apply` again for the next one.
+You are asked about each proposed edit in turn. `skillimp rollback <change_id>` undoes them one at a time, newest first.
 
 Always pass a skill path, or set `discovery.scan_paths` in `.skillimprover/config.yaml`: by default your personal skills in `~/.claude/skills` are included.
 
@@ -148,7 +148,7 @@ These reduce risk; they do not remove it. Skill text and web pages are untrusted
 
 ## Limits
 
-Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill. Cited pages are now checked for the commands and versions an edit adds, not for whether its sentences are true, so still open the sources. The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
+Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill. Cited pages are now checked for the commands and versions an edit adds, not for whether its sentences are true, so still open the sources. Each test task is judged in both orders and reported as better, worse or the same; "better" is claimed only when the count beats chance (for example five wins and no losses). The judge is still a language model, and the tasks are ones a model wrote unless you confirm your own with `skillimp tests`. Testing one edit takes about 40 model calls. See [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

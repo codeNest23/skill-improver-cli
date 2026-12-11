@@ -49,6 +49,10 @@ class AuditLog:
         # without the log. Missing entries are judged against this machine's copy.
         self._anchor_path = anchor_path or hashtail_path
 
+    @property
+    def state_dir(self) -> Path:
+        return self._log_path.parent
+
     def append(self, fields: dict) -> dict:
         # Reading the tail hash and appending must be one step, or two
         # processes (a manual run and a monitor run) would fork the chain.

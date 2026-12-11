@@ -214,7 +214,7 @@ def test_a_release_is_still_new_after_a_failed_run(tmp_path):
     assert stage.check(["x"]) == []
 
 
-def test_after_one_edit_you_are_not_asked_about_edits_that_cannot_apply(repo, stand_in, monkeypatch, capsys):
+def test_a_second_finding_already_covered_is_not_asked_again(repo, stand_in, monkeypatch, capsys):
     def two_findings(path, body):
         if "You audit a Claude skill" in body["messages"][0]["content"]:
             finding = {"category": "behavior", "severity": "medium", "sections": ["steps"]}
@@ -229,4 +229,4 @@ def test_after_one_edit_you_are_not_asked_about_edits_that_cannot_apply(repo, st
     out = capsys.readouterr().out
     assert code == 0, out
     assert len(asked) == 1, out
-    assert "commit" in out and "failed" not in out, out
+    assert "already covered by an earlier edit" in out and "failed" not in out, out
