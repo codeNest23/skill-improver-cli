@@ -24,7 +24,7 @@ from skillimprover.pipeline.deliver import ClaudeApiDeliveryAdapter
 from skillimprover.pipeline.log import AuditLog
 
 _BETAS = ["code-execution-2025-08-25", "skills-2025-10-02"]
-_SECRETS = re.compile(
+SECRET_PATTERN = re.compile(
     rb"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{36}"
     rb"|xox[abprs]-[A-Za-z0-9-]{10,}|(?i:(api[_-]?key|secret|password|token)\s*[:=]\s*['\"][^'\"\s]{16,}['\"])"
 )
@@ -52,7 +52,7 @@ class SkillsApiHarness:
 
     def run(self, skill: SkillModel, task: str) -> str:
         files = ClaudeApiDeliveryAdapter._build_files(skill, SkillMdAdapter())
-        leaked = [name for name, content in files if _SECRETS.search(content)]
+        leaked = [name for name, content in files if SECRET_PATTERN.search(content)]
         if leaked:
             raise HarnessError(f"upload refused: a secret-like string is in {', '.join(leaked)}")
         estimate = 4096 + sum(len(content) for _name, content in files) // 4

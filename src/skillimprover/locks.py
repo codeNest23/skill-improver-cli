@@ -1,14 +1,15 @@
 """Advisory lock files (plan.md §6): `.skillimprover/locks/<skill_id>.lock`,
-acquired by atomic exclusive creation, so two triggers for the same skill
-never run the pipeline concurrently. Also guards appends to the audit log.
+held with `flock`, so two triggers for the same skill never run the pipeline
+concurrently. Also guards appends to the audit log.
 
-A lock left behind by a killed process is *not* broken automatically —
-doing so safely needs more than a PID check. The timeout message names the
-file and its holder so a human can remove it.
+The operating system drops the lock when its process ends, however it ends, so
+a file left behind by a killed run blocks nothing.
 """
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import os
 import time
 from contextlib import contextmanager
@@ -25,33 +26,53 @@ class FileLock:
     create, so report-only commands still leave no trace on disk."""
 
     def __init__(self, path: Path, *, timeout_seconds: float, poll_seconds: float = 0.1):
-        self._path = path
+        self._path = Path(path)
         self._timeout_seconds = timeout_seconds
         self._poll_seconds = poll_seconds
         self._created_dirs: list[Path] = []
+        self._descriptor: int | None = None
 
     def acquire(self) -> None:
         deadline = time.monotonic() + self._timeout_seconds
         while True:
-            self._create_parents()
             try:
-                descriptor = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileNotFoundError:
-                continue  # another holder removed the directory between the two calls
-            except FileExistsError:
+                self._create_parents()
+                descriptor = os.open(self._path, os.O_CREAT | os.O_RDWR, 0o600)
+            except OSError as exc:
+                # Another holder removed the directory between these calls: try again.
+                if exc.errno not in (errno.ENOENT, errno.EEXIST, errno.EINVAL) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(self._poll_seconds)
+                continue
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(descriptor)
                 if time.monotonic() >= deadline:
                     raise LockWaitTimeout(
                         f"lock_wait_timeout: {self._path} is still held (pid {self._holder()}) after "
-                        f"{self._timeout_seconds:g}s; delete it if that process is gone"
+                        f"{self._timeout_seconds:g}s"
                     ) from None
                 time.sleep(self._poll_seconds)
                 continue
-            with os.fdopen(descriptor, "w") as handle:
-                handle.write(str(os.getpid()))
+            # The previous holder may have removed the file while we were opening it.
+            try:
+                current = os.stat(self._path).st_ino == os.fstat(descriptor).st_ino
+            except FileNotFoundError:
+                current = False
+            if not current:
+                os.close(descriptor)
+                continue
+            os.ftruncate(descriptor, 0)
+            os.write(descriptor, str(os.getpid()).encode("ascii"))
+            self._descriptor = descriptor
             return
 
     def release(self) -> None:
-        self._path.unlink(missing_ok=True)
+        self._path.unlink(missing_ok=True)  # while still locked, so nobody locks a doomed file
+        if self._descriptor is not None:
+            os.close(self._descriptor)
+            self._descriptor = None
         for directory in self._created_dirs:  # deepest first
             try:
                 directory.rmdir()

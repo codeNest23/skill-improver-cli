@@ -122,7 +122,7 @@ Notes:
 | `horizon-scan` | Look for better approaches in the skill's field |
 | `log verify` | Check the audit log has not been rewritten or cut |
 
-`skillimp <command> --help` lists every option. The design is described in [plan.md](plan.md).
+`skillimp <command> --help` lists every option. [plan.md](plan.md) is the original design; not everything in it is built.
 
 ### Lint in CI
 

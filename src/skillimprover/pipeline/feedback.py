@@ -23,6 +23,7 @@ from typing import Callable, ContextManager
 
 from skillimprover.models import Finding, FindingCategory, SkillModel
 from skillimprover.pipeline.log import AuditLog
+from skillimprover.pipeline.skills_api import SECRET_PATTERN
 
 _REPORT = "feedback_recorded"
 _FINDING = "feedback_finding"
@@ -34,6 +35,27 @@ _CUES = (
     ("ignored", re.compile(r"\b(ignored|skipped|did ?n[o']t follow|did not follow)\b", re.I)),
     ("incomplete", re.compile(r"\b(missed|missing|forgot)\b", re.I)),
 )
+
+
+# Removing needs wider patterns than the upload check's detecting: the whole value, not just its start.
+# The ending must be letters, so a package pin such as react@18.2.0 is not taken for an address.
+_REMOVE = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.DOTALL),
+    re.compile(r"\bBearer\s+[\w.~+/=-]{8,}"),
+    re.compile(r"\bgithub_pat_\w+"),
+    # The name may sit inside a longer one (AWS_SECRET_ACCESS_KEY). Eight characters or
+    # quotes are needed, so "token: field is missing" stays readable.
+    re.compile(r"(?i)(?<![A-Za-z0-9])\w*(api[_-]?key|secret|password|passwd|token)\w*\s*[:=]\s*(\"[^\"]*\"|'[^']*'|\S{8,})"),
+    re.compile(r"[\w.+-]+@(?!\d+\.\d)[\w-]+(\.[\w-]+)*\.[A-Za-z]{2,}\b"),
+)
+
+
+def redact(text: str) -> str:
+    """Removes what looks like a credential or an email address. A pattern
+    match, not a guarantee: it cannot know names or internal facts."""
+    for pattern in _REMOVE:
+        text = pattern.sub("[redacted]", text)
+    return SECRET_PATTERN.sub(b"[redacted]", text.encode("utf-8")).decode("utf-8", "replace")
 
 
 class FeedbackLogUntrusted(Exception):
@@ -108,6 +130,7 @@ class FeedbackStage:
         lock: Callable[[str], ContextManager] = lambda _key: nullcontext(),
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         extractor: LocalSignalExtractor | None = None,
+        redact_notes: bool = True,
     ):
         self._log = log
         self._min_occurrences = min_occurrences
@@ -116,6 +139,7 @@ class FeedbackStage:
         self._lock = lock
         self._clock = clock
         self._extractor = extractor or LocalSignalExtractor()
+        self._redact = redact_notes
 
     def record(
         self,
@@ -129,6 +153,8 @@ class FeedbackStage:
         category: str | None = None,
         session_key: str | None = None,
     ) -> dict:
+        if note and self._redact:  # before it is logged: the log is append-only, so it cannot be cleaned later
+            note = redact(note)
         return self._append(
             _REPORT,
             report_id=f"fb_{uuid.uuid4().hex[:12]}",

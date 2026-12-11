@@ -3,6 +3,8 @@ retrying once, and undoing the change if delivery still fails (plan.md §9)."""
 
 from __future__ import annotations
 
+import dataclasses
+from datetime import datetime, timezone
 from pathlib import Path
 
 from skillimprover import git_utils
@@ -91,7 +93,13 @@ class Deliverer:
                 continue
             result = self._adapter(target).rollback(skill, installed)
             if result.status is DeliveryStatus.ROLLED_BACK:
-                self._installs.clear(skill.name, target)
+                if installed.skill_api_id and installed.skill_version_id:  # only that version went
+                    self._installs.record(skill.name, dataclasses.replace(
+                        installed, version=skill.content_hash, skill_version_id=None,
+                        delivered_at=datetime.now(timezone.utc).isoformat(),
+                    ))
+                else:
+                    self._installs.clear(skill.name, target)
             results.append(result)
         return results
 

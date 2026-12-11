@@ -107,6 +107,18 @@ class AuditLog:
                 pending.pop(change_id, None)
         return list(pending.values())
 
+    def find_unchecked_applies(self) -> list[dict]:
+        """Edits written to disk whose check never finished: a killed process or
+        a power cut, which no handler gets to clean up after."""
+        unchecked: dict[str, dict] = {}
+        for entry in self.read_all():
+            change_id = entry.get("change_id")
+            if entry.get("state") == "applied" and entry.get("apply_phase") == "confirmed":
+                unchecked[change_id] = entry
+            elif entry.get("state") in ("post_apply_check", "rolled_back", "rollback_failed", "failed"):
+                unchecked.pop(change_id, None)
+        return list(unchecked.values())
+
     def _lock(self) -> FileLock:
         return FileLock(self._log_path.with_name(self._log_path.name + ".lock"), timeout_seconds=30, poll_seconds=0.01)
 

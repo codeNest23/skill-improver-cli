@@ -161,6 +161,11 @@ def current_branch(repo_root: Path) -> str:
     return result.stdout.strip()
 
 
+def is_in_checkout(repo_root: Path, commit: str) -> bool:
+    result = subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=repo_root, capture_output=True)
+    return result.returncode == 0
+
+
 def head_commit(repo_root: Path) -> str:
     result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True, check=True)
     return result.stdout.strip()

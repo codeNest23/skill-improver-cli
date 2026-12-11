@@ -69,6 +69,9 @@ def _run_status(args: argparse.Namespace) -> int:
         print(f"awaiting_approval: {entry['change_id']} {entry.get('skill')} ({hours:.0f}h){stale}")
     for entry in log.find_unconfirmed_applies():
         print(f"apply_unconfirmed: change_id={entry.get('change_id')} skill={entry.get('skill')}")
+    for entry in cli._unchecked_applies(log):
+        print(f"apply_unchecked: change_id={entry.get('change_id')} skill={entry.get('skill')} — "
+              "the edit was never checked: review it with git diff, then commit or revert it")
     return 0
 
 
