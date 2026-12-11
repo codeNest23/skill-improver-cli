@@ -64,6 +64,10 @@ class CliApprovalPrompter(ApprovalPrompter):
         show(f"risk_level={risk_level.value} change_type={diff.change_type.value}")
         show(f"test: old={test_result.old_score:.2f} new={test_result.new_score:.2f} held_out_pass={test_result.held_out_pass}")
         show(diff.hunk)
+        if diff.sources:
+            show("Sources, as summarised by the model and not checked. Open them before you approve:")
+            for url, claim in diff.sources:
+                show(f"  {url}\n    {' '.join(claim.split())}")
         if test_result.advisory_only:
             show("Scores are advisory only for this change; compare the outputs yourself:")
             for task, old, new in test_result.samples:

@@ -80,7 +80,8 @@ def lint(skill_md: Path, profile: str = "spec") -> list[Problem]:
     folder = skill_md.parent
     for target in dict.fromkeys(_LINK.findall(_CODE.sub("", body))):
         relative = unquote(target.split("#")[0])
-        if not relative or "://" in target or target.startswith(("mailto:", "/", "~", "$", "{")):
+        placeholder = relative.lower() in ("url", "link", "path", "...")  # "[Title](URL)" in an example
+        if not relative or placeholder or "://" in target or target.startswith(("mailto:", "/", "~", "$", "{")):
             continue
         if not (folder / relative).exists():
             report("warning", "broken-link", f"links to {relative!r}, which does not exist")

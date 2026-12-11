@@ -109,16 +109,26 @@ def _run_rollback(args: argparse.Namespace) -> int:
     repo = git_utils.find_repo_root(path)
     with session.locks.hold(skill.skill_id):
         journal = cli._build_journal(session.config, log)
-        if skill.content_hash != applied["version_after"]:
-            print(f"{path} has changed since this was applied; revert it by hand")
-            return 1
-        if repo is None or git_utils.is_working_tree_clean(repo, path):
-            print(f"{path} is already committed. Revert that commit yourself (git revert <commit>), then run this again.")
-            return 1
+        retry = (any(x.get("state") == "rollback_failed" for x in entries)
+                 and skill.content_hash == applied.get("version_before"))  # the file is back, a copy is not
+        if not retry:
+            if skill.content_hash != applied["version_after"]:
+                print(f"{path} has changed since this was applied; revert it by hand")
+                return 1
+            if repo is None or git_utils.is_working_tree_clean(repo, path):
+                print(f"{path} is already committed. Revert that commit yourself (git revert <commit>), then run this again.")
+                return 1
         try:
-            git_utils.checkout_head(repo, path)
-            _deliverer(session).rollback_targets(session.ingest.ingest(path), list(DeliveryTarget))
-        except (git_utils.GitError, OSError) as exc:
+            if not retry:
+                git_utils.checkout_head(repo, path)
+            results = _deliverer(session).rollback_targets(
+                session.ingest.ingest(path), list(DeliveryTarget), version=applied["version_after"]
+            )
+            failed = [f"{r.target.value}: {r.message}" for r in results
+                      if r.status.value not in ("rolled_back", "delivered", "rollback_unsupported")]
+            if failed:
+                raise OSError("the file was restored, but " + "; ".join(failed))
+        except Exception as exc:  # noqa: BLE001 — a half-done rollback must be logged
             journal.event(skill, ChangeState.ROLLBACK_FAILED.value, change_id=args.change_id, detail=str(exc))
             print(f"rollback_failed: {exc}")
             return 1

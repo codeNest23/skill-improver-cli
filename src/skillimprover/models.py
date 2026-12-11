@@ -100,6 +100,7 @@ class SkillModel:
     assets: list[AssetRef] = field(default_factory=list)
     tests: list["TestCase"] = field(default_factory=list)  # populated starting P3 (Test stage)
     content_hash: str = ""
+    files: list[str] = field(default_factory=list)  # other files in the skill's folder, by name only
     last_verified_date: str | None = None  # populated starting P2 (Research)
     ingest_status: IngestStatus = IngestStatus.OK
     ingest_warnings: list[str] = field(default_factory=list)
@@ -262,6 +263,7 @@ class ProposedDiff:
     exceeds_size_guard: bool = False  # hunk line count exceeds the ceiling for its change_type
     repeat_of: str | None = None  # plan.md §5 stage 5: set when this shape of change was rejected before
     risk_flags: tuple = ()  # new links, shell pipes and the like, for the approver
+    sources: tuple = ()  # (url, what the model says it says) for each piece of evidence cited
 
     def apply_to(self, skill: "SkillModel") -> "SkillModel":
         """A scratch, in-memory copy of `skill` with `new_text_by_section`
@@ -459,6 +461,8 @@ class InstallRecord:
     delivered_at: str
     skill_api_id: str | None = None
     skill_version_id: str | None = None
+    source: str | None = None  # the file it came from: two skills may share a name
+    file_hash: str | None = None  # local targets: what was written, to notice a hand edit
 
 
 class PullRequestState(Enum):
@@ -488,6 +492,7 @@ class PullRequestInfo:
     state: PullRequestState = PullRequestState.OPEN
     merged_by: str | None = None
     merged_at: str | None = None
+    head_sha: str | None = None  # the last commit on the PR's branch
 
 
 @dataclass(frozen=True)

@@ -15,11 +15,35 @@ _DEFAULT_CONFIG_PATH = Path(__file__).parent / "config.default.yaml"
 def _deep_merge(base: dict, override: dict) -> dict:
     merged = dict(base)
     for key, value in override.items():
+        if value is None and merged.get(key) is not None:
+            continue  # "key:" with nothing after it keeps the default
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _deep_merge(merged[key], value)
         else:
             merged[key] = value
     return merged
+
+
+def _check_types(value, default, source: Path, where: str = "") -> None:
+    """A value of the wrong type must stop the run: `exclude_paths: private`
+    would otherwise be read letter by letter and exclude nothing."""
+    if isinstance(default, dict):
+        ok, wanted = isinstance(value, dict), "a mapping"
+    elif isinstance(default, list):
+        ok, wanted = isinstance(value, list) and all(isinstance(v, str) for v in value), "a list of text values"
+    elif isinstance(default, bool):
+        ok, wanted = isinstance(value, bool), "true or false"
+    elif isinstance(default, (int, float)):
+        ok, wanted = isinstance(value, (int, float)) and not isinstance(value, bool), "a number"
+    elif isinstance(default, str):
+        ok, wanted = isinstance(value, str), "text"
+    else:
+        return  # null by default: optional, checked where it is used
+    if not ok:
+        raise SystemExit(f"{source}: {where or 'the file'} should be {wanted}")
+    if isinstance(default, dict):
+        for key, expected in default.items():
+            _check_types(value[key], expected, source, f"{where}.{key}" if where else key)
 
 
 def _select_models(data: dict, overrides: dict) -> None:
@@ -228,6 +252,7 @@ class ConfigLoader:
         project_config_path = project_root / ".skillimprover" / "config.yaml"
         overrides = self._read_yaml(project_config_path) if project_config_path.is_file() else {}
         data = _deep_merge(defaults, overrides)
+        _check_types(data, defaults, project_config_path)
         _select_models(data, overrides)
         return Config(data)
 
@@ -235,4 +260,6 @@ class ConfigLoader:
     def _read_yaml(path: Path) -> dict:
         with path.open(encoding="utf-8") as handle:
             data = yaml.safe_load(handle)
-        return data if isinstance(data, dict) else {}
+        if data is not None and not isinstance(data, dict):
+            raise SystemExit(f"{path}: should be a mapping of settings")
+        return data or {}

@@ -6,13 +6,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import zipfile
 from pathlib import Path
 
 from skillimprover import git_utils
 from skillimprover.adapters import FormatAdapter
-from skillimprover.adapters.embedded import EmbeddedAdapter, MalformedMarkersError
-from skillimprover.adapters.zip import NoSkillMdInArchiveError
+from skillimprover.adapters.embedded import EmbeddedAdapter
 from skillimprover.models import SkillModel, TestCase
 from skillimprover.pipeline.guards import path_matches
 from skillimprover.pipeline.ingest import IngestStage, NoAdapterError
@@ -70,11 +68,20 @@ class ProjectIngest(IngestStage):
             raise NoAdapterError("it is a link that points outside its repository")
         try:
             skill = super().ingest(path)
-        except (MalformedMarkersError, NoSkillMdInArchiveError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
-            raise NoAdapterError(str(exc)) from exc
+        except NoAdapterError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the file is untrusted input; one bad one must not stop the run
+            raise NoAdapterError(f"{type(exc).__name__}: {exc}") from exc
 
         folder = skill.source.path.parent
         skill.assets = [a for a in skill.assets if not path_matches(folder / a.path, self._exclude, self._root)]
+        if skill.format == "skill_md":  # names only, so the audit does not report a file as missing
+            names = (p.relative_to(folder).as_posix() for p in sorted(folder.rglob("*")) if p.is_file())
+            skill.files = [
+                n for n in names
+                if n != "SKILL.md" and not any(part.startswith(".") for part in n.split("/"))
+                and not path_matches(folder / n, self._exclude, self._root)
+            ][:200]
         skill.tests = self._tests.load(skill.skill_id) or skill.tests
         if skill.format == "prompt_embedded":
             recorded = self._markers.get(skill.skill_id)

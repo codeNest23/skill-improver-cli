@@ -7,6 +7,7 @@ import dataclasses
 import fnmatch
 import json
 import os
+import signal
 import sys
 import tempfile
 from contextlib import contextmanager
@@ -58,6 +59,11 @@ from skillimprover.providers import (
 from skillimprover.terminal import printable
 from skillimprover.signing import SigningKeyStore
 from skillimprover.state_machine import ChangeState, FailureReason
+
+
+_FAILED_STATES = {ChangeState.FAILED.value, ChangeState.ROLLBACK_FAILED.value, ChangeState.ROLLED_BACK.value}
+# A change that needs nothing more: it is live, or a person said no.
+DONE_STATES = {ChangeState.DELIVERED.value, ChangeState.POST_APPLY_CHECK.value, ChangeState.REJECTED.value}
 
 
 class DiscoveryService:
@@ -279,6 +285,9 @@ class SkillAuditRunner:
         except LockWaitTimeout as exc:
             return SkillAuditResult(path=path, error=str(exc))
 
+    def ingest(self, path: Path) -> SkillModel:
+        return self._ingest.ingest(path)
+
     def run_skill(self, skill: SkillModel) -> SkillAuditResult:
         """Stages 2-6 for a skill that has no file, such as pasted text."""
         return self._evaluate(skill, skill.source.path)
@@ -454,7 +463,8 @@ def _default_adapters(project_root: Path | None = None) -> list[FormatAdapter]:
     """Most specific first: PromptFile takes any other file named outright."""
     adapters: list[FormatAdapter] = []
     if project_root is not None:
-        adapters.append(GithubAdapter(only_under=project_root / ".skillimprover" / "scratch" / "github"))
+        clones = project_root / ".skillimprover" / "scratch" / "github"
+        adapters.extend(GithubAdapter(inner, only_under=clones) for inner in (SkillMdAdapter(), EmbeddedAdapter()))
     return [*adapters, _zip_adapter(), SkillMdAdapter(), EmbeddedAdapter(), PromptFileAdapter()]
 
 
@@ -752,7 +762,7 @@ def _discovery_for(args: argparse.Namespace, config: Config, project_root: Path)
     return DiscoveryService(
         project_root,
         scan_paths=[str(p) for p in args.paths] if args.paths else config.discovery_scan_paths,
-        include=[] if getattr(args, "repo", None) else config.discovery_include,
+        include=[] if args.paths else config.discovery_include,  # a path you name is a path you want
         exclude=config.discovery_exclude,
         hidden=config.get("security", "exclude_paths"),
     )
@@ -920,10 +930,12 @@ def _run_apply_command(args: argparse.Namespace) -> int:
         print(printable(note))
     for error in apply_runner.errors:
         print(printable(f"error: {error}"))
-    return 1 if apply_runner.errors else 0
+    return 1 if apply_runner.errors or any(o.state in _FAILED_STATES for o in outcomes) else 0
 
 
-def _skills_depending_on(paths: list[Path], newly_released: list[str], ingest: IngestStage | None = None) -> list[Path]:
+def _skills_depending_on(
+    paths: list[Path], newly_released: list[str], ingest: IngestStage | None = None, unreadable: list | None = None
+) -> list[Path]:
     """R2.9's "fires only on a new release" still has to land on the
     *right* skills — filters discovered paths down to the ones whose
     declared dependencies actually name one of the newly-released
@@ -934,7 +946,9 @@ def _skills_depending_on(paths: list[Path], newly_released: list[str], ingest: I
     for path in paths:
         try:
             skill = ingest.ingest(path)
-        except (NoAdapterError, OSError):
+        except (NoAdapterError, OSError) as exc:
+            if unreadable is not None and "excluded" not in str(exc):
+                unreadable.append(f"{path}: {exc}")
             continue
         if {lib.name for lib in skill.dependencies.libraries} & released:
             matched.append(path)
@@ -963,7 +977,12 @@ def _run_triggers_check_releases_command(args: argparse.Namespace) -> int:
     print(f"newly released: {', '.join(newly_released)}")
 
     all_paths = _discover(args, config, project_root)
-    affected_paths = _skills_depending_on(all_paths, newly_released, _build_ingest(config, project_root))
+    unreadable: list[str] = []
+    affected_paths = _skills_depending_on(all_paths, newly_released, _build_ingest(config, project_root), unreadable)
+    for problem in unreadable:
+        print(printable(f"error: {problem}"))
+    if unreadable and not affected_paths:
+        return 1  # it may be the one that depends on the release
     if not affected_paths:
         release_watch.commit()
         print("no discovered skill declares a dependency on any newly-released library")
@@ -982,10 +1001,10 @@ def _run_triggers_check_releases_command(args: argparse.Namespace) -> int:
         print(printable(note))
     for error in apply_runner.errors:
         print(printable(f"error: {error}"))
-    if apply_runner.errors:
+    if unreadable or apply_runner.errors or any(o.state in _FAILED_STATES for o in outcomes):
         return 1  # the releases stay new, so the next run tries again
-    waiting = mode != "pull_request" and any(o.state == ChangeState.AWAITING_APPROVAL.value for o in outcomes)
-    if mode != "dry_run" and not waiting:
+    done = DONE_STATES | ({ChangeState.AWAITING_APPROVAL.value} if mode == "pull_request" else set())
+    if mode != "dry_run" and all(o.state in done for o in outcomes):
         release_watch.commit()
     return 0
 
@@ -1075,7 +1094,23 @@ def _add_provider_flags(subparsers) -> None:
         parser.add_argument("--base-url", help="endpoint, for a self-hosted or proxied model")
 
 
+def _interrupt_on_termination() -> None:
+    """So a closed terminal or a stopped CI job reverts an unchecked edit, as Ctrl-C does."""
+
+    def interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    try:
+        for name in ("SIGTERM", "SIGHUP"):
+            # Only replace the default: `nohup` ignores SIGHUP on purpose.
+            if hasattr(signal, name) and signal.getsignal(getattr(signal, name)) == signal.SIG_DFL:
+                signal.signal(getattr(signal, name), interrupt)
+    except ValueError:  # not the main thread: nothing to install
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _interrupt_on_termination()
     parser = _build_parser()
     args = parser.parse_args(argv)
     for name in ("provider", "model", "base_url"):

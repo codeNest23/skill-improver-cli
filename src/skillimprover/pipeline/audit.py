@@ -84,6 +84,8 @@ class AuditStage:
             f"Skill name: {skill.name}\n"
             f"Description: {skill.description}\n"
             f"Declared dependencies/techniques:\n{declared}\n\n"
+            f"Other files in the skill's folder (their contents are not shown, so do not call one missing "
+            f"or assume what it lacks):\n{chr(10).join(skill.files) or '(none)'}\n\n"
             f"Body (by section id):\n{body}\n\n"
             f"MemoryContext.rejected_patterns:\n{prior_rejections}\n\n"
             f"MemoryContext.approved_patterns:\n{prior_approvals}\n"

@@ -145,7 +145,7 @@ These reduce risk; they do not remove it. Skill text and web pages are untrusted
 
 ## Limits
 
-Early software (0.1.0). The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
+Early software (0.1.0). In a [field test on public skills](docs/field-test-2026-12.md) it found real problems and also proposed one edit that would have broken a correct skill: nothing checks that a source says what the model reports, so open the sources before you approve. The judge is a language model, and a handful of test tasks cannot prove an edit is better. Treat scores as a hint. See [ROADMAP.md](ROADMAP.md).
 
 ## Contributing
 

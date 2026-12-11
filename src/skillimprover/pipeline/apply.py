@@ -162,7 +162,14 @@ class ApplyStage:
         )
         entries.append(confirmation)
 
-        outcome = self._post_apply_verify(machine, entries, change_id, skill, written_skill, diff, repo_root, held_out_test)
+        try:
+            outcome = self._post_apply_verify(machine, entries, change_id, skill, written_skill, diff, repo_root, held_out_test)
+        except BaseException:  # Ctrl-C included: an unchecked edit must not stay behind
+            git_utils.checkout_head(repo_root, skill.source.file)
+            if base_branch is not None:
+                git_utils.checkout_branch(repo_root, base_branch)
+            self._log.append(self._entry(change_id, skill, state="rolled_back", reason="interrupted before the check finished"))
+            raise
         if base_branch is not None:
             if outcome.state is ChangeState.POST_APPLY_CHECK:
                 try:
